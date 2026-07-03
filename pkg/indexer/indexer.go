@@ -3,6 +3,7 @@ package indexer
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,10 +38,14 @@ type Config struct {
 }
 
 type State struct {
-	Height  uint64               `json:"height"`
-	Events  []xns.Event          `json:"events"`
-	Names   map[string]xns.Entry `json:"names"`
-	Updated time.Time            `json:"updated"`
+	Height             uint64               `json:"height"`
+	DurableHeight      uint64               `json:"durable_height"`
+	Events             []xns.Event          `json:"-"`
+	Names              map[string]xns.Entry `json:"-"`
+	OverlayEvents      []xns.Event          `json:"overlay_events"`
+	OverlayEventByTxID map[string]xns.Event `json:"-"`
+	OverlayNames       map[string]xns.Entry `json:"overlay_names"`
+	Updated            time.Time            `json:"updated"`
 }
 
 type lookupResponse struct {
@@ -51,6 +56,17 @@ type lookupResponse struct {
 	RemainingBlocks  uint64   `json:"remaining_blocks,omitempty"`
 	Finalized        bool     `json:"finalized"`
 	SourceTxIDs      []string `json:"source_txids,omitempty"`
+}
+
+type scanResult struct {
+	State           State
+	Durable         store.Snapshot
+	DurableHash     string
+	PromoteEvents   []xns.Event
+	Rebuild         bool
+	VisibleNames    int
+	DurableNames    int
+	ProcessedEvents int
 }
 
 type Server struct {
@@ -102,13 +118,13 @@ func Run(cfg Config) error {
 		return err
 	}
 	daemon := monero.NewDaemon(cfg.Node)
-	snap, err := db.Load()
+	snap, err := db.LoadMeta()
 	if err != nil {
 		_ = db.Close()
 		return err
 	}
 	staleDB := snap.ProtocolAddress != xns.ProtocolAddress(cfg.Stagenet) &&
-		(snap.ProtocolAddress != "" || snap.Height != 0 || len(snap.Names) != 0 || len(snap.Events) != 0)
+		(snap.ProtocolAddress != "" || snap.Height != 0)
 	if staleDB {
 		_ = db.Close()
 		if err := removeDBFiles(filepath.Join(cfg.DataDir, "xns.db")); err != nil {
@@ -134,7 +150,13 @@ func Run(cfg Config) error {
 		wallet: wallet,
 		daemon: daemon,
 		db:     db,
-		state:  State{Height: snap.Height, Events: snap.Events, Names: snap.Names, Updated: time.Now().UTC()},
+		state: State{
+			Height:             snap.Height,
+			DurableHeight:      snap.Height,
+			OverlayNames:       make(map[string]xns.Entry),
+			OverlayEventByTxID: make(map[string]xns.Event),
+			Updated:            time.Now().UTC(),
+		},
 
 		walletRPC: proc,
 	}
@@ -393,92 +415,251 @@ func (s *Server) scanAndStore() error {
 	defer s.scanMu.Unlock()
 	start := time.Now()
 	log.Print("scan: starting")
-	visible, durable, durableHash, err := s.scan()
+	result, err := s.scan()
 	if err != nil {
 		return err
 	}
-	if err := s.db.Save(store.Snapshot{
-		Height:          durable.Height,
-		BlockHash:       durableHash,
-		ProtocolAddress: xns.ProtocolAddress(s.cfg.Stagenet),
-		Names:           durable.Names,
-		Events:          durable.Events,
-	}); err != nil {
-		return err
+	if result.Rebuild {
+		if err := s.db.Save(result.Durable); err != nil {
+			return err
+		}
+	} else {
+		if err := s.db.Promote(result.Durable.Height, result.DurableHash, xns.ProtocolAddress(s.cfg.Stagenet), result.PromoteEvents); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
-	s.state = visible
+	s.state = result.State
 	s.ready = true
 	s.mu.Unlock()
-	log.Printf("scan: done in %s, visible_names=%d durable_names=%d", time.Since(start).Round(time.Second), len(visible.Names), len(durable.Names))
+	logScanDone(time.Since(start), result)
 	return nil
 }
 
-func (s *Server) scan() (State, State, string, error) {
-	visible, durable, hash, err := s.scanOnce()
+func logScanDone(elapsed time.Duration, result scanResult) {
+	elapsed = elapsed.Round(time.Second)
+	if result.Rebuild {
+		log.Printf("scan: done in %s, rebuilt durable state at height %d with %d names", elapsed, result.Durable.Height, result.DurableNames)
+		return
+	}
+	if result.ProcessedEvents == 0 {
+		log.Printf("scan: done in %s, durable height %d, %d active names", elapsed, result.Durable.Height, result.DurableNames)
+		return
+	}
+	log.Printf("scan: done in %s, durable height %d, processed %d recent events, promoted %d", elapsed, result.Durable.Height, result.ProcessedEvents, len(result.PromoteEvents))
+}
+
+func overlayState(visible, durable State) State {
+	overlay := State{
+		Height:             visible.Height,
+		DurableHeight:      durable.Height,
+		Updated:            visible.Updated,
+		OverlayNames:       make(map[string]xns.Entry),
+		OverlayEventByTxID: make(map[string]xns.Event),
+	}
+	for _, event := range visible.EventsAfter(durable.Height) {
+		overlay.OverlayEvents = append(overlay.OverlayEvents, event)
+		overlay.OverlayEventByTxID[event.TxID] = event
+		if event.Name == "" {
+			continue
+		}
+		if entry, ok := visible.Names[event.Name]; ok {
+			overlay.OverlayNames[event.Name] = entry
+		}
+	}
+	return overlay
+}
+
+func (s State) EventsAfter(height uint64) []xns.Event {
+	var out []xns.Event
+	for _, event := range s.Events {
+		if event.Height > height {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+func (s *Server) scan() (scanResult, error) {
+	result, err := s.scanIncrementalOnce()
 	if err == nil || !isDeepReorg(err) {
-		return visible, durable, hash, err
+		return result, err
 	}
 	log.Print("scan: deep reorg detected, rebuilding protocol wallet cache")
 	s.mu.Lock()
 	s.ready = false
 	s.mu.Unlock()
 	if err := s.rebuildWallet(); err != nil {
-		return State{}, State{}, "", err
+		return scanResult{}, err
 	}
-	return s.scanOnce()
+	return s.scanFullOnce()
 }
 
-func (s *Server) scanOnce() (State, State, string, error) {
-	log.Print("scan: refreshing protocol wallet")
-	if err := s.wallet.Call("refresh", map[string]any{}, nil); err != nil {
-		return State{}, State{}, "", err
-	}
-	walletHeight, err := s.walletHeight()
+func (s *Server) scanIncrementalOnce() (scanResult, error) {
+	walletHeight, tipHash, err := s.refreshAndCheckWallet()
 	if err != nil {
-		return State{}, State{}, "", err
+		return scanResult{}, err
 	}
-	daemonHeight, err := s.daemon.GetHeight()
+	snap, err := s.db.LoadMeta()
 	if err != nil {
-		return State{}, State{}, "", err
+		return scanResult{}, err
 	}
-	if walletHeight == 0 || walletHeight > daemonHeight {
-		return State{}, State{}, "", fmt.Errorf("wallet height %d is inconsistent with daemon height %d", walletHeight, daemonHeight)
+	if snap.ProtocolAddress != xns.ProtocolAddress(s.cfg.Stagenet) && (snap.ProtocolAddress != "" || snap.Height != 0) {
+		return scanResult{}, errors.New("stored state belongs to another XNS protocol address")
 	}
-	tipHeight := walletHeight - 1
-	tipHash, err := s.daemon.BlockHash(tipHeight)
-	if err != nil {
-		return State{}, State{}, "", err
+	if snap.Height == 0 || snap.BlockHash == "" {
+		log.Print("scan: no durable anchor, rebuilding full state")
+		return s.scanFullFromWallet(walletHeight, tipHash)
 	}
+	if ok, err := snapshotMatchesChain(snap, s.daemon); err != nil {
+		return scanResult{}, err
+	} else if !ok {
+		log.Print("scan: durable block hash changed, rebuilding full state")
+		return s.scanFullFromWallet(walletHeight, tipHash)
+	}
+	if snap.Height >= walletHeight {
+		return scanResult{}, fmt.Errorf("wallet height %d is not past durable height %d", walletHeight, snap.Height)
+	}
+
 	log.Print("scan: loading wallet transfers")
-	var tr monero.GetTransfersResult
-	err = s.wallet.Call("get_transfers", map[string]any{
-		"in":            true,
-		"out":           false,
-		"pending":       false,
-		"failed":        false,
-		"pool":          false,
-		"account_index": 0,
-	}, &tr)
+	transfers, err := s.walletTransfers(snap.Height + 1)
 	if err != nil {
-		return State{}, State{}, "", err
+		return scanResult{}, err
 	}
-	log.Printf("scan: found %d incoming transfers", len(tr.In))
-	log.Print("scan: ordering transfers")
-	blocks, err := s.sortTransfers(tr.In, walletHeight)
+	var recent []monero.Transfer
+	for _, transfer := range transfers {
+		if transfer.Height > snap.Height {
+			recent = append(recent, transfer)
+		}
+	}
+	if len(recent) == 0 {
+		log.Printf("scan: no transfers above durable height %d", snap.Height)
+	} else {
+		log.Printf("scan: processing %d transfers above durable height %d", len(recent), snap.Height)
+	}
+	blocks, err := s.sortTransfers(recent, walletHeight)
 	if err != nil {
-		return State{}, State{}, "", err
+		return scanResult{}, err
+	}
+
+	durable := max(snap.Height, durableHeight(walletHeight, 10))
+	var events, promote []xns.Event
+	overlayNames := make(map[string]xns.Entry)
+	overlayEventByTxID := make(map[string]xns.Event)
+	working := make(map[string]xns.Entry)
+
+	if len(recent) > 0 {
+		log.Print("scan: replaying transfers above durable state")
+	}
+	for _, transfer := range recent {
+		payload, invalid, err := s.payloadForTx(transfer)
+		if err != nil {
+			return scanResult{}, err
+		}
+		event, err := s.applyIncremental(working, transfer, payload, invalid)
+		if err != nil {
+			return scanResult{}, err
+		}
+		events = append(events, event)
+		if event.Height <= durable {
+			promote = append(promote, event)
+		} else {
+			overlayEventByTxID[event.TxID] = event
+			if event.Action == "claimed" || event.Action == "renewed" {
+				overlayNames[event.Name] = working[event.Name]
+			}
+		}
+	}
+
+	durableHash := ""
+	if durable > 0 {
+		if block, ok := blocks[durable]; ok {
+			durableHash = block.Hash
+		} else {
+			durableHash, err = s.daemon.BlockHash(durable)
+			if err != nil {
+				return scanResult{}, err
+			}
+		}
+	}
+	if err := s.checkTipUnchanged(walletHeight, tipHash); err != nil {
+		return scanResult{}, err
+	}
+	durableNames, err := s.db.CountNames()
+	if err != nil {
+		return scanResult{}, err
+	}
+	for _, event := range promote {
+		if event.Action != "claimed" {
+			continue
+		}
+		if _, err := s.db.LookupName(event.Name); errors.Is(err, sql.ErrNoRows) {
+			durableNames++
+		} else if err != nil {
+			return scanResult{}, err
+		}
+	}
+	visibleNames := durableNames
+	for name := range overlayNames {
+		if _, err := s.db.LookupName(name); errors.Is(err, sql.ErrNoRows) {
+			visibleNames++
+		} else if err != nil {
+			return scanResult{}, err
+		}
+	}
+	now := time.Now().UTC()
+	return scanResult{
+		State: State{
+			Height:             walletHeight,
+			DurableHeight:      durable,
+			OverlayEvents:      overlayEvents(events, durable),
+			OverlayEventByTxID: overlayEventByTxID,
+			OverlayNames:       overlayNames,
+			Updated:            now,
+		},
+		Durable: store.Snapshot{
+			Height:          durable,
+			BlockHash:       durableHash,
+			ProtocolAddress: xns.ProtocolAddress(s.cfg.Stagenet),
+		},
+		DurableHash:     durableHash,
+		PromoteEvents:   promote,
+		VisibleNames:    visibleNames,
+		DurableNames:    durableNames,
+		ProcessedEvents: len(events),
+	}, nil
+}
+
+func (s *Server) scanFullOnce() (scanResult, error) {
+	walletHeight, tipHash, err := s.refreshAndCheckWallet()
+	if err != nil {
+		return scanResult{}, err
+	}
+	return s.scanFullFromWallet(walletHeight, tipHash)
+}
+
+func (s *Server) scanFullFromWallet(walletHeight uint64, tipHash string) (scanResult, error) {
+	log.Print("scan: loading wallet transfers")
+	transfers, err := s.walletTransfers(0)
+	if err != nil {
+		return scanResult{}, err
+	}
+	log.Printf("scan: found %d incoming transfers", len(transfers))
+	log.Print("scan: ordering transfers")
+	blocks, err := s.sortTransfers(transfers, walletHeight)
+	if err != nil {
+		return scanResult{}, err
 	}
 	visibleReg := xns.NewRegistry()
 	durableReg := xns.NewRegistry()
 	var visibleEvents, durableEvents []xns.Event
 	durable := durableHeight(walletHeight, 10)
 
-	log.Print("scan: replaying transfers")
-	for _, t := range tr.In {
+	log.Print("scan: replaying full transfer history")
+	for _, t := range transfers {
 		payload, invalid, err := s.payloadForTx(t)
 		if err != nil {
-			return State{}, State{}, "", err
+			return scanResult{}, err
 		}
 		ev := visibleReg.Apply(t.TxID, t.Height, t.Amount, payload, invalid)
 		visibleEvents = append(visibleEvents, ev)
@@ -495,21 +676,30 @@ func (s *Server) scanOnce() (State, State, string, error) {
 		} else {
 			durableHash, err = s.daemon.BlockHash(durable)
 			if err != nil {
-				return State{}, State{}, "", err
+				return scanResult{}, err
 			}
 		}
 	}
-	endTipHash, err := s.daemon.BlockHash(tipHeight)
-	if err != nil {
-		return State{}, State{}, "", err
+	if err := s.checkTipUnchanged(walletHeight, tipHash); err != nil {
+		return scanResult{}, err
 	}
-	if endTipHash != tipHash {
-		return State{}, State{}, "", errors.New("chain changed during scan")
-	}
-	now := time.Now().UTC()
-	return State{Height: walletHeight, Events: visibleEvents, Names: visibleReg.Names, Updated: now},
-		State{Height: durable, Events: durableEvents, Names: durableReg.Names, Updated: now},
-		durableHash, nil
+	visible := State{Height: walletHeight, Events: visibleEvents, Names: visibleReg.Names, Updated: time.Now().UTC()}
+	durableState := State{Height: durable, Events: durableEvents, Names: durableReg.Names}
+	return scanResult{
+		State: overlayState(visible, durableState),
+		Durable: store.Snapshot{
+			Height:          durable,
+			BlockHash:       durableHash,
+			ProtocolAddress: xns.ProtocolAddress(s.cfg.Stagenet),
+			Names:           durableReg.Names,
+			Events:          durableEvents,
+		},
+		DurableHash:     durableHash,
+		Rebuild:         true,
+		VisibleNames:    len(visibleReg.Names),
+		DurableNames:    len(durableReg.Names),
+		ProcessedEvents: len(visibleEvents),
+	}, nil
 }
 
 func isDeepReorg(err error) bool {
@@ -539,6 +729,60 @@ func (s *Server) walletHeight() (uint64, error) {
 		return 0, err
 	}
 	return out.Height, nil
+}
+
+func (s *Server) refreshAndCheckWallet() (uint64, string, error) {
+	log.Print("scan: refreshing protocol wallet")
+	if err := s.wallet.Call("refresh", map[string]any{}, nil); err != nil {
+		return 0, "", err
+	}
+	walletHeight, err := s.walletHeight()
+	if err != nil {
+		return 0, "", err
+	}
+	daemonHeight, err := s.daemon.GetHeight()
+	if err != nil {
+		return 0, "", err
+	}
+	if walletHeight == 0 || walletHeight > daemonHeight {
+		return 0, "", fmt.Errorf("wallet height %d is inconsistent with daemon height %d", walletHeight, daemonHeight)
+	}
+	tipHash, err := s.daemon.BlockHash(walletHeight - 1)
+	if err != nil {
+		return 0, "", err
+	}
+	return walletHeight, tipHash, nil
+}
+
+func (s *Server) checkTipUnchanged(walletHeight uint64, tipHash string) error {
+	endTipHash, err := s.daemon.BlockHash(walletHeight - 1)
+	if err != nil {
+		return err
+	}
+	if endTipHash != tipHash {
+		return errors.New("chain changed during scan")
+	}
+	return nil
+}
+
+func (s *Server) walletTransfers(minHeight uint64) ([]monero.Transfer, error) {
+	var tr monero.GetTransfersResult
+	params := map[string]any{
+		"in":            true,
+		"out":           false,
+		"pending":       false,
+		"failed":        false,
+		"pool":          false,
+		"account_index": 0,
+	}
+	if minHeight > 0 {
+		params["min_height"] = minHeight
+	}
+	err := s.wallet.Call("get_transfers", params, &tr)
+	if err != nil {
+		return nil, err
+	}
+	return tr.In, nil
 }
 
 func (s *Server) sortTransfers(transfers []monero.Transfer, walletHeight uint64) (map[uint64]monero.Block, error) {
@@ -579,6 +823,81 @@ func (s *Server) sortTransfers(transfers []monero.Transfer, walletHeight uint64)
 		return transfers[i].TxID < transfers[j].TxID
 	})
 	return blocks, nil
+}
+
+func (s *Server) applyIncremental(working map[string]xns.Entry, transfer monero.Transfer, payload *xns.Payload, invalid string) (xns.Event, error) {
+	years, err := xns.YearsFromAmount(transfer.Amount)
+	if err != nil {
+		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Action: "ignored", Reason: err.Error()}, nil
+	}
+	if payload == nil {
+		if invalid == "" {
+			invalid = "missing XNS payload"
+		}
+		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Action: "ignored", Reason: invalid}, nil
+	}
+
+	name := payload.Name
+	owner := payload.OwnerKey
+	existing, ok, err := s.incrementalEntry(working, name)
+	if err != nil {
+		return xns.Event{}, err
+	}
+	extension := years * xns.BlocksPerYear
+	if !ok || existing.ExpirationHeight <= transfer.Height {
+		expires := transfer.Height + extension
+		working[name] = xns.Entry{
+			Name:             name,
+			OwnerKey:         owner,
+			ExpirationHeight: expires,
+			FirstClaimHeight: transfer.Height,
+			LastUpdateHeight: transfer.Height,
+			SourceTxIDs:      []string{transfer.TxID},
+		}
+		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "claimed", ExpirationHeight: expires}, nil
+	}
+	if existing.OwnerKey != owner {
+		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "ignored", Reason: "name is already active for a different owner", PreviousExpirationHeight: existing.ExpirationHeight}, nil
+	}
+
+	prev := existing.ExpirationHeight
+	existing.ExpirationHeight += extension
+	existing.LastUpdateHeight = transfer.Height
+	existing.SourceTxIDs = append(existing.SourceTxIDs, transfer.TxID)
+	working[name] = existing
+	return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "renewed", PreviousExpirationHeight: prev, ExpirationHeight: existing.ExpirationHeight}, nil
+}
+
+func (s *Server) incrementalEntry(working map[string]xns.Entry, name string) (xns.Entry, bool, error) {
+	if entry, ok := working[name]; ok {
+		return entry, true, nil
+	}
+	entry, err := s.db.LookupName(name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return xns.Entry{}, false, nil
+	}
+	if err != nil {
+		return xns.Entry{}, false, err
+	}
+	working[name] = entry
+	return entry, true, nil
+}
+
+func overlayEvents(events []xns.Event, durableHeight uint64) []xns.Event {
+	var out []xns.Event
+	for _, event := range events {
+		if event.Height > durableHeight {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+func max(a, b uint64) uint64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func contains(values []string, want string) bool {
@@ -652,14 +971,27 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.RLock()
 	ready := s.ready
-	entry, ok := s.state.Names[name]
 	height := s.state.Height
+	entry, overlay := s.state.OverlayNames[name]
 	s.mu.RUnlock()
 	if !ready {
 		writeError(w, http.StatusServiceUnavailable, "indexer is synchronizing")
 		return
 	}
-	if !ok || entry.ExpirationHeight <= height {
+	if !overlay {
+		var err error
+		entry, err = s.db.LookupName(name)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, lookupResponse{Found: false, Name: name})
+			return
+		}
+		if err != nil {
+			log.Printf("lookup %s: %v", name, err)
+			writeError(w, http.StatusInternalServerError, "indexer storage error")
+			return
+		}
+	}
+	if entry.ExpirationHeight <= height {
 		writeJSON(w, lookupResponse{Found: false, Name: name})
 		return
 	}

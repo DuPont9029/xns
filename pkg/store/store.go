@@ -82,21 +82,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 func (s *DB) Load() (Snapshot, error) {
 	snap := Snapshot{Names: make(map[string]xns.Entry)}
-	var heightText string
-	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'height'`).Scan(&heightText)
-	if err == nil {
-		height, err := strconv.ParseUint(heightText, 10, 64)
-		if err != nil {
-			return Snapshot{}, err
-		}
-		snap.Height = height
-	} else if err != sql.ErrNoRows {
-		return Snapshot{}, err
-	}
-	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'protocol_address'`).Scan(&snap.ProtocolAddress); err != nil && err != sql.ErrNoRows {
-		return Snapshot{}, err
-	}
-	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'block_hash'`).Scan(&snap.BlockHash); err != nil && err != sql.ErrNoRows {
+	if err := s.loadMeta(&snap); err != nil {
 		return Snapshot{}, err
 	}
 
@@ -132,6 +118,35 @@ ORDER BY name`)
 	return snap, nil
 }
 
+func (s *DB) LoadMeta() (Snapshot, error) {
+	snap := Snapshot{Names: make(map[string]xns.Entry)}
+	if err := s.loadMeta(&snap); err != nil {
+		return Snapshot{}, err
+	}
+	return snap, nil
+}
+
+func (s *DB) loadMeta(snap *Snapshot) error {
+	var heightText string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'height'`).Scan(&heightText)
+	if err == nil {
+		height, err := strconv.ParseUint(heightText, 10, 64)
+		if err != nil {
+			return err
+		}
+		snap.Height = height
+	} else if err != sql.ErrNoRows {
+		return err
+	}
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'protocol_address'`).Scan(&snap.ProtocolAddress); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'block_hash'`).Scan(&snap.BlockHash); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	return nil
+}
+
 func (s *DB) txids(name string) ([]string, error) {
 	rows, err := s.db.Query(`SELECT txid FROM name_txids WHERE name = ? ORDER BY position`, name)
 	if err != nil {
@@ -147,6 +162,31 @@ func (s *DB) txids(name string) ([]string, error) {
 		out = append(out, txid)
 	}
 	return out, rows.Err()
+}
+
+func (s *DB) LookupName(name string) (xns.Entry, error) {
+	var e xns.Entry
+	err := s.db.QueryRow(`
+SELECT name, owner_key, expiration_height, first_claim_height, last_update_height
+FROM names
+WHERE name = ?`, name).Scan(&e.Name, &e.OwnerKey, &e.ExpirationHeight, &e.FirstClaimHeight, &e.LastUpdateHeight)
+	if err != nil {
+		return xns.Entry{}, err
+	}
+	txids, err := s.txids(e.Name)
+	if err != nil {
+		return xns.Entry{}, err
+	}
+	e.SourceTxIDs = txids
+	return e, nil
+}
+
+func (s *DB) CountNames() (int, error) {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM names`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func (s *DB) events() ([]xns.Event, error) {
@@ -242,6 +282,125 @@ VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 	ok = true
 	return nil
+}
+
+func (s *DB) Promote(height uint64, blockHash, protocolAddress string, events []xns.Event) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tx.Rollback()
+		}
+	}()
+	for _, event := range events {
+		if err := insertEvent(tx, event); err != nil {
+			return err
+		}
+		switch event.Action {
+		case "claimed":
+			if err := replaceName(tx, xns.Entry{
+				Name:             event.Name,
+				OwnerKey:         event.OwnerKey,
+				ExpirationHeight: event.ExpirationHeight,
+				FirstClaimHeight: event.Height,
+				LastUpdateHeight: event.Height,
+				SourceTxIDs:      []string{event.TxID},
+			}); err != nil {
+				return err
+			}
+		case "renewed":
+			result, err := tx.Exec(`
+UPDATE names
+SET expiration_height = ?, last_update_height = ?
+WHERE name = ?`, event.ExpirationHeight, event.Height, event.Name)
+			if err != nil {
+				return err
+			}
+			if rows, err := result.RowsAffected(); err != nil {
+				return err
+			} else if rows != 1 {
+				return fmt.Errorf("event %s renews missing name %q", event.TxID, event.Name)
+			}
+			if err := appendNameTxID(tx, event.Name, event.TxID); err != nil {
+				return err
+			}
+		case "ignored":
+		default:
+			return fmt.Errorf("event %s has unsupported action %q", event.TxID, event.Action)
+		}
+	}
+	if err := upsertMeta(tx, "height", strconv.FormatUint(height, 10)); err != nil {
+		return err
+	}
+	if blockHash != "" {
+		if err := upsertMeta(tx, "block_hash", blockHash); err != nil {
+			return err
+		}
+	}
+	if protocolAddress != "" {
+		if err := upsertMeta(tx, "protocol_address", protocolAddress); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func insertEvent(tx *sql.Tx, e xns.Event) error {
+	if _, err := tx.Exec(`
+INSERT INTO events(txid, height, amount_atomic, years, name, owner_key, action, reason,
+                   previous_expiration_height, expiration_height)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.TxID, e.Height, e.Amount, e.Years, nullString(e.Name), nullString(e.OwnerKey),
+		e.Action, nullString(e.Reason), nullUint(e.PreviousExpirationHeight), nullUint(e.ExpirationHeight)); err != nil {
+		return fmt.Errorf("event %s: %w", e.TxID, err)
+	}
+	return nil
+}
+
+func replaceName(tx *sql.Tx, e xns.Entry) error {
+	if _, err := tx.Exec(`DELETE FROM name_txids WHERE name = ?`, e.Name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO names(name, owner_key, expiration_height, first_claim_height, last_update_height)
+VALUES(?, ?, ?, ?, ?)
+ON CONFLICT(name) DO UPDATE SET
+	owner_key = excluded.owner_key,
+	expiration_height = excluded.expiration_height,
+	first_claim_height = excluded.first_claim_height,
+	last_update_height = excluded.last_update_height`,
+		e.Name, e.OwnerKey, e.ExpirationHeight, e.FirstClaimHeight, e.LastUpdateHeight); err != nil {
+		return err
+	}
+	for i, txid := range e.SourceTxIDs {
+		if _, err := tx.Exec(`INSERT INTO name_txids(name, txid, position) VALUES(?, ?, ?)`, e.Name, txid, i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func appendNameTxID(tx *sql.Tx, name, txid string) error {
+	var position int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(position) + 1, 0) FROM name_txids WHERE name = ?`, name).Scan(&position); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO name_txids(name, txid, position) VALUES(?, ?, ?)`, name, txid, position)
+	return err
+}
+
+func upsertMeta(tx *sql.Tx, key, value string) error {
+	_, err := tx.Exec(`
+INSERT INTO meta(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }
 
 func nullString(s string) any {
