@@ -1,21 +1,22 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/exilens/xns/pkg/claim"
 	"github.com/exilens/xns/pkg/indexer"
 	"github.com/exilens/xns/pkg/lookup"
+	"github.com/spf13/pflag"
 )
 
 func main() {
 	log.SetFlags(0)
 	log.SetOutput(os.Stderr)
 	if len(os.Args) < 2 {
-		usage()
+		usage(os.Stderr)
 		os.Exit(2)
 	}
 	var err error
@@ -26,12 +27,12 @@ func main() {
 		err = runLookup(os.Args[2:])
 	case "indexer":
 		err = runIndexer(os.Args[2:])
-	case "-h", "--help", "help":
-		usage()
+	case "-h", "--help":
+		usage(os.Stderr)
 		return
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", os.Args[1])
-		usage()
+		usage(os.Stderr)
 		os.Exit(2)
 	}
 	if err != nil {
@@ -39,27 +40,25 @@ func main() {
 	}
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, "usage: xns <command> [options]")
-	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, "commands:")
-	fmt.Fprintln(os.Stderr, "  claim    claim or renew a name")
-	fmt.Fprintln(os.Stderr, "  lookup   resolve a name through an indexer")
-	fmt.Fprintln(os.Stderr, "  indexer  run an XNS indexer")
+func usage(out *os.File) {
+	fmt.Fprintln(out, "Usage:")
+	fmt.Fprintln(out, "  xns <command> [options]")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Commands:")
+	fmt.Fprintln(out, "  claim    create a Monero transaction that claims or renews an XNS name")
+	fmt.Fprintln(out, "  lookup   resolve an XNS name through an indexer")
+	fmt.Fprintln(out, "  indexer  scan the protocol wallet and serve XNS lookup data")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Run 'xns <command> --help' for command options.")
 }
 
 func runClaim(args []string) error {
 	cfg := claim.Config{}
-	fs := flag.NewFlagSet("claim", flag.ExitOnError)
-	fs.BoolVar(&cfg.Mainnet, "mainnet", false, "use mainnet")
-	fs.BoolVar(&cfg.Stagenet, "stagenet", false, "use stagenet")
-	fs.StringVar(&cfg.WalletFile, "wallet-file", "", "Monero wallet file")
-	fs.StringVar(&cfg.WalletPassword, "wallet-password", "", "Monero wallet password")
-	fs.StringVar(&cfg.Name, "name", "", "XNS name")
-	fs.StringVar(&cfg.Owner, "owner", "", "32-byte Ed25519 owner public key as hex")
-	fs.StringVar(&cfg.Node, "node", "", "Monero daemon RPC URL")
-	fs.Uint64Var(&cfg.Years, "years", 0, "claim duration in years")
-	if err := fs.Parse(args); err != nil {
+	fs := claimFlags(&cfg)
+	if err := parseFlags(fs, args); err != nil {
+		if err == pflag.ErrHelp {
+			return nil
+		}
 		return err
 	}
 	if err := requireFlags(fs, "wallet-file", "wallet-password", "name", "owner", "node", "years"); err != nil {
@@ -76,9 +75,11 @@ func runClaim(args []string) error {
 
 func runLookup(args []string) error {
 	cfg := lookup.Config{}
-	fs := flag.NewFlagSet("lookup", flag.ExitOnError)
-	fs.StringVar(&cfg.Indexer, "indexer", "", "indexer HTTP URL")
-	if err := fs.Parse(args); err != nil {
+	fs := lookupFlags(&cfg)
+	if err := parseFlags(fs, args); err != nil {
+		if err == pflag.ErrHelp {
+			return nil
+		}
 		return err
 	}
 	if err := requireFlags(fs, "indexer"); err != nil {
@@ -99,13 +100,11 @@ func runLookup(args []string) error {
 
 func runIndexer(args []string) error {
 	cfg := indexer.Config{}
-	fs := flag.NewFlagSet("indexer", flag.ExitOnError)
-	fs.BoolVar(&cfg.Mainnet, "mainnet", false, "use mainnet")
-	fs.BoolVar(&cfg.Stagenet, "stagenet", false, "use stagenet")
-	fs.StringVar(&cfg.Node, "node", "", "Monero daemon RPC URL")
-	fs.StringVar(&cfg.Listen, "listen", "", "HTTP listen address")
-	fs.StringVar(&cfg.DataDir, "data-dir", "", "state directory")
-	if err := fs.Parse(args); err != nil {
+	fs := indexerFlags(&cfg)
+	if err := parseFlags(fs, args); err != nil {
+		if err == pflag.ErrHelp {
+			return nil
+		}
 		return err
 	}
 	if err := requireFlags(fs, "node", "listen", "data-dir"); err != nil {
@@ -115,9 +114,73 @@ func runIndexer(args []string) error {
 	return indexer.Run(cfg)
 }
 
-func requireFlags(fs *flag.FlagSet, names ...string) error {
+func claimFlags(cfg *claim.Config) *pflag.FlagSet {
+	fs := newFlagSet("claim", "xns claim --mainnet --wallet-file PATH --wallet-password PASS --name NAME --owner OWNER_KEY --node URL --years N")
+	fs.BoolVar(&cfg.Mainnet, "mainnet", false, "use mainnet")
+	fs.BoolVar(&cfg.Stagenet, "stagenet", false, "use stagenet")
+	fs.StringVar(&cfg.WalletFile, "wallet-file", "", "Monero wallet file")
+	fs.StringVar(&cfg.WalletPassword, "wallet-password", "", "Monero wallet password")
+	fs.StringVar(&cfg.Name, "name", "", "XNS name")
+	fs.StringVar(&cfg.Owner, "owner", "", "32-byte Ed25519 owner public key as hex")
+	fs.StringVar(&cfg.Node, "node", "", "Monero daemon RPC URL")
+	fs.Uint64Var(&cfg.Years, "years", 0, "claim duration in years")
+	return fs
+}
+
+func lookupFlags(cfg *lookup.Config) *pflag.FlagSet {
+	fs := newFlagSet("lookup", "xns lookup --indexer URL NAME")
+	fs.StringVar(&cfg.Indexer, "indexer", "", "indexer URL")
+	return fs
+}
+
+func indexerFlags(cfg *indexer.Config) *pflag.FlagSet {
+	fs := newFlagSet("indexer", "xns indexer --mainnet --node URL --listen ADDR --data-dir DIR")
+	fs.BoolVar(&cfg.Mainnet, "mainnet", false, "use mainnet")
+	fs.BoolVar(&cfg.Stagenet, "stagenet", false, "use stagenet")
+	fs.StringVar(&cfg.Node, "node", "", "Monero daemon RPC URL")
+	fs.StringVar(&cfg.Listen, "listen", "", "HTTP listen address")
+	fs.StringVar(&cfg.DataDir, "data-dir", "", "state directory")
+	return fs
+}
+
+func newFlagSet(name, use string) *pflag.FlagSet {
+	fs := pflag.NewFlagSet(name, pflag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.SortFlags = false
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "Usage:")
+		fmt.Fprintf(os.Stderr, "  %s\n\n", use)
+		fmt.Fprintln(os.Stderr, "Options:")
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
+func parseFlags(fs *pflag.FlagSet, args []string) error {
+	return fs.Parse(normalizeLongFlags(fs, args))
+}
+
+func normalizeLongFlags(fs *pflag.FlagSet, args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i, arg := range out {
+		if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || len(arg) < 3 {
+			continue
+		}
+		name := strings.TrimPrefix(arg, "-")
+		if before, _, ok := strings.Cut(name, "="); ok {
+			name = before
+		}
+		if fs.Lookup(name) != nil {
+			out[i] = "-" + arg
+		}
+	}
+	return out
+}
+
+func requireFlags(fs *pflag.FlagSet, names ...string) error {
 	set := make(map[string]bool)
-	fs.Visit(func(f *flag.Flag) {
+	fs.Visit(func(f *pflag.Flag) {
 		set[f.Name] = true
 	})
 	for _, name := range names {

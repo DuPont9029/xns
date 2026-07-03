@@ -6,6 +6,7 @@ require (
 	filippo.io/edwards25519 v1.2.0
 	git.gammaspectra.live/P2Pool/consensus/v5 v5.0.4
 	github.com/mattn/go-sqlite3 v1.14.45
+	github.com/spf13/pflag v1.0.10
 	golang.org/x/crypto v0.52.0
 )
 

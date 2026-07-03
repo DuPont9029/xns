@@ -409,12 +409,10 @@ func (s *Server) loop(ctx context.Context, scan func()) {
 
 func (s *Server) scanAndStore() error {
 	if !s.scanMu.TryLock() {
-		log.Print("scan: skipped, previous scan still running")
 		return nil
 	}
 	defer s.scanMu.Unlock()
 	start := time.Now()
-	log.Print("scan: starting")
 	result, err := s.scan()
 	if err != nil {
 		return err
@@ -521,7 +519,6 @@ func (s *Server) scanIncrementalOnce() (scanResult, error) {
 		return scanResult{}, fmt.Errorf("wallet height %d is not past durable height %d", walletHeight, snap.Height)
 	}
 
-	log.Print("scan: loading wallet transfers")
 	transfers, err := s.walletTransfers(snap.Height + 1)
 	if err != nil {
 		return scanResult{}, err
@@ -531,11 +528,6 @@ func (s *Server) scanIncrementalOnce() (scanResult, error) {
 		if transfer.Height > snap.Height {
 			recent = append(recent, transfer)
 		}
-	}
-	if len(recent) == 0 {
-		log.Printf("scan: no transfers above durable height %d", snap.Height)
-	} else {
-		log.Printf("scan: processing %d transfers above durable height %d", len(recent), snap.Height)
 	}
 	blocks, err := s.sortTransfers(recent, walletHeight)
 	if err != nil {
@@ -548,9 +540,6 @@ func (s *Server) scanIncrementalOnce() (scanResult, error) {
 	overlayEventByTxID := make(map[string]xns.Event)
 	working := make(map[string]xns.Entry)
 
-	if len(recent) > 0 {
-		log.Print("scan: replaying transfers above durable state")
-	}
 	for _, transfer := range recent {
 		payload, invalid, err := s.payloadForTx(transfer)
 		if err != nil {
@@ -639,13 +628,10 @@ func (s *Server) scanFullOnce() (scanResult, error) {
 }
 
 func (s *Server) scanFullFromWallet(walletHeight uint64, tipHash string) (scanResult, error) {
-	log.Print("scan: loading wallet transfers")
 	transfers, err := s.walletTransfers(0)
 	if err != nil {
 		return scanResult{}, err
 	}
-	log.Printf("scan: found %d incoming transfers", len(transfers))
-	log.Print("scan: ordering transfers")
 	blocks, err := s.sortTransfers(transfers, walletHeight)
 	if err != nil {
 		return scanResult{}, err
@@ -655,7 +641,6 @@ func (s *Server) scanFullFromWallet(walletHeight uint64, tipHash string) (scanRe
 	var visibleEvents, durableEvents []xns.Event
 	durable := durableHeight(walletHeight, 10)
 
-	log.Print("scan: replaying full transfer history")
 	for _, t := range transfers {
 		payload, invalid, err := s.payloadForTx(t)
 		if err != nil {
@@ -732,7 +717,6 @@ func (s *Server) walletHeight() (uint64, error) {
 }
 
 func (s *Server) refreshAndCheckWallet() (uint64, string, error) {
-	log.Print("scan: refreshing protocol wallet")
 	if err := s.wallet.Call("refresh", map[string]any{}, nil); err != nil {
 		return 0, "", err
 	}
