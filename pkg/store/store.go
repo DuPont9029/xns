@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -25,6 +26,20 @@ const CurrentStateVersion uint64 = 2
 
 type DB struct {
 	db *sql.DB
+}
+
+type NameFilter struct {
+	Query    string
+	OwnerKey string
+}
+
+type EventFilter struct {
+	Name      string
+	OwnerKey  string
+	Action    string
+	Reason    string
+	HeightMin uint64
+	HeightMax uint64
 }
 
 func Open(path string) (*DB, error) {
@@ -196,12 +211,111 @@ WHERE name = ?`, name).Scan(&e.Name, &e.OwnerKey, &e.ExpirationHeight, &e.FirstC
 	return e, nil
 }
 
+func (s *DB) ListNames(filter NameFilter) ([]xns.Entry, error) {
+	var args []any
+	query := `
+SELECT name, owner_key, expiration_height, first_claim_height, last_update_height
+FROM names`
+	var where []string
+	if filter.Query != "" {
+		where = append(where, `name LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(filter.Query)+"%")
+	}
+	if filter.OwnerKey != "" {
+		where = append(where, `owner_key = ?`)
+		args = append(args, filter.OwnerKey)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY name ASC"
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []xns.Entry
+	for rows.Next() {
+		var e xns.Entry
+		if err := rows.Scan(&e.Name, &e.OwnerKey, &e.ExpirationHeight, &e.FirstClaimHeight, &e.LastUpdateHeight); err != nil {
+			return nil, err
+		}
+		txids, err := s.txids(e.Name)
+		if err != nil {
+			return nil, err
+		}
+		e.SourceTxIDs = txids
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 func (s *DB) CountNames() (int, error) {
 	var count int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM names`).Scan(&count); err != nil {
 		return 0, err
 	}
 	return count, nil
+}
+
+func (s *DB) LookupEvent(txid string) (xns.Event, error) {
+	row := s.db.QueryRow(`
+SELECT txid, height, amount_atomic, years, name, owner_key, action, reason,
+       previous_expiration_height, expiration_height
+FROM events
+WHERE txid = ?`, txid)
+	return scanEvent(row)
+}
+
+func (s *DB) ListEvents(filter EventFilter) ([]xns.Event, error) {
+	var args []any
+	query := `
+SELECT txid, height, amount_atomic, years, name, owner_key, action, reason,
+       previous_expiration_height, expiration_height
+FROM events`
+	var where []string
+	if filter.Name != "" {
+		where = append(where, `name = ?`)
+		args = append(args, filter.Name)
+	}
+	if filter.OwnerKey != "" {
+		where = append(where, `owner_key = ?`)
+		args = append(args, filter.OwnerKey)
+	}
+	if filter.Action != "" {
+		where = append(where, `action = ?`)
+		args = append(args, filter.Action)
+	}
+	if filter.Reason != "" {
+		where = append(where, `reason = ?`)
+		args = append(args, filter.Reason)
+	}
+	if filter.HeightMin != 0 {
+		where = append(where, `height >= ?`)
+		args = append(args, filter.HeightMin)
+	}
+	if filter.HeightMax != 0 {
+		where = append(where, `height <= ?`)
+		args = append(args, filter.HeightMax)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY height DESC, txid DESC"
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []xns.Event
+	for rows.Next() {
+		event, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, event)
+	}
+	return out, rows.Err()
 }
 
 func (s *DB) events() ([]xns.Event, error) {
@@ -234,6 +348,29 @@ ORDER BY height, txid`)
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+type eventScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanEvent(row eventScanner) (xns.Event, error) {
+	var e xns.Event
+	var name, owner, reason sql.NullString
+	var prev, exp sql.NullInt64
+	if err := row.Scan(&e.TxID, &e.Height, &e.Amount, &e.Years, &name, &owner, &e.Action, &reason, &prev, &exp); err != nil {
+		return xns.Event{}, err
+	}
+	e.Name = name.String
+	e.OwnerKey = owner.String
+	e.Reason = reason.String
+	if prev.Valid {
+		e.PreviousExpirationHeight = uint64(prev.Int64)
+	}
+	if exp.Valid {
+		e.ExpirationHeight = uint64(exp.Int64)
+	}
+	return e, nil
 }
 
 func (s *DB) Save(snap Snapshot) error {
@@ -436,4 +573,11 @@ func nullUint(n uint64) any {
 		return nil
 	}
 	return n
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
 }

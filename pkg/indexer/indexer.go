@@ -58,6 +58,25 @@ type lookupResponse struct {
 	SourceTxIDs      []string `json:"source_txids,omitempty"`
 }
 
+type nameResponse struct {
+	Name             string   `json:"name"`
+	OwnerKey         string   `json:"owner_key"`
+	ExpirationHeight uint64   `json:"expiration_height"`
+	FirstClaimHeight uint64   `json:"first_claim_height"`
+	LastUpdateHeight uint64   `json:"last_update_height"`
+	RemainingBlocks  uint64   `json:"remaining_blocks"`
+	Active           bool     `json:"active"`
+	Finalized        bool     `json:"finalized"`
+	SourceTxIDs      []string `json:"source_txids"`
+}
+
+type listResponse[T any] struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+	Count  int `json:"count"`
+	Items  []T `json:"items"`
+}
+
 type scanResult struct {
 	State           State
 	Durable         store.Snapshot
@@ -181,6 +200,10 @@ func Run(cfg Config) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/lookup", s.handleLookup)
+	mux.HandleFunc("/names", s.handleNames)
+	mux.HandleFunc("/names/", s.handleName)
+	mux.HandleFunc("/events", s.handleEvents)
+	mux.HandleFunc("/events/", s.handleEvent)
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: mux}
 	errs := make(chan error, 1)
 	go func() {
@@ -999,9 +1022,433 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 		OwnerKey:         entry.OwnerKey,
 		ExpirationHeight: entry.ExpirationHeight,
 		RemainingBlocks:  entry.ExpirationHeight - height,
-		Finalized:        height-entry.LastUpdateHeight >= 10,
+		Finalized:        finalized(entry, height),
 		SourceTxIDs:      entry.SourceTxIDs,
 	})
+}
+
+func (s *Server) handleName(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/names/" || !strings.HasPrefix(r.URL.Path, "/names/") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if len(r.URL.Query()) != 0 {
+		writeError(w, http.StatusBadRequest, "query parameters are not supported on this endpoint")
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/names/")
+	if strings.Contains(name, "/") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := xns.ValidName(name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	entry, height, ready, err := s.nameEntry(name)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "name not found")
+			return
+		}
+		log.Printf("name %s: %v", name, err)
+		writeError(w, http.StatusInternalServerError, "indexer storage error")
+		return
+	}
+	if !ready {
+		writeError(w, http.StatusServiceUnavailable, "indexer is synchronizing")
+		return
+	}
+	writeJSON(w, nameView(entry, height))
+}
+
+func (s *Server) handleNames(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/names" {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !allowQuery(r, "q", "owner_key", "limit", "offset") {
+		writeError(w, http.StatusBadRequest, "unsupported query parameter")
+		return
+	}
+	limit, offset, err := page(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	filter := store.NameFilter{
+		Query:    strings.TrimSpace(r.URL.Query().Get("q")),
+		OwnerKey: strings.TrimSpace(r.URL.Query().Get("owner_key")),
+	}
+	if err := validNameQuery(filter.Query); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if filter.OwnerKey != "" {
+		if _, err := xns.DecodeOwnerKey(filter.OwnerKey); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	s.mu.RLock()
+	ready := s.ready
+	height := s.state.Height
+	overlay := make(map[string]xns.Entry, len(s.state.OverlayNames))
+	for name, entry := range s.state.OverlayNames {
+		overlay[name] = entry
+	}
+	s.mu.RUnlock()
+	if !ready {
+		writeError(w, http.StatusServiceUnavailable, "indexer is synchronizing")
+		return
+	}
+	entries, err := s.db.ListNames(filter)
+	if err != nil {
+		log.Printf("names list: %v", err)
+		writeError(w, http.StatusInternalServerError, "indexer storage error")
+		return
+	}
+	byName := make(map[string]xns.Entry, len(entries)+len(overlay))
+	for _, entry := range entries {
+		byName[entry.Name] = entry
+	}
+	for name, entry := range overlay {
+		if nameMatches(entry, filter) {
+			byName[name] = entry
+		}
+	}
+	entries = entries[:0]
+	for _, entry := range byName {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Name < entries[j].Name
+	})
+	items := pageSlice(entries, limit, offset)
+	out := make([]nameResponse, 0, len(items))
+	for _, entry := range items {
+		out = append(out, nameView(entry, height))
+	}
+	writeJSON(w, listResponse[nameResponse]{
+		Limit:  limit,
+		Offset: offset,
+		Count:  len(out),
+		Items:  out,
+	})
+}
+
+func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/events/" || !strings.HasPrefix(r.URL.Path, "/events/") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if len(r.URL.Query()) != 0 {
+		writeError(w, http.StatusBadRequest, "query parameters are not supported on this endpoint")
+		return
+	}
+	txid := strings.TrimPrefix(r.URL.Path, "/events/")
+	if strings.Contains(txid, "/") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := validTxID(txid); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.RLock()
+	ready := s.ready
+	event, overlay := s.state.OverlayEventByTxID[txid]
+	s.mu.RUnlock()
+	if !ready {
+		writeError(w, http.StatusServiceUnavailable, "indexer is synchronizing")
+		return
+	}
+	if !overlay {
+		var err error
+		event, err = s.db.LookupEvent(txid)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "event not found")
+			return
+		}
+		if err != nil {
+			log.Printf("event %s: %v", txid, err)
+			writeError(w, http.StatusInternalServerError, "indexer storage error")
+			return
+		}
+	}
+	writeJSON(w, event)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/events" {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !allowQuery(r, "name", "owner_key", "action", "reason", "height_min", "height_max", "limit", "offset") {
+		writeError(w, http.StatusBadRequest, "unsupported query parameter")
+		return
+	}
+	limit, offset, err := page(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	filter, err := eventFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.RLock()
+	ready := s.ready
+	overlay := append([]xns.Event(nil), s.state.OverlayEvents...)
+	s.mu.RUnlock()
+	if !ready {
+		writeError(w, http.StatusServiceUnavailable, "indexer is synchronizing")
+		return
+	}
+	events, err := s.db.ListEvents(filter)
+	if err != nil {
+		log.Printf("events list: %v", err)
+		writeError(w, http.StatusInternalServerError, "indexer storage error")
+		return
+	}
+	seen := make(map[string]bool, len(events)+len(overlay))
+	for _, event := range events {
+		seen[event.TxID] = true
+	}
+	for _, event := range overlay {
+		if !seen[event.TxID] && eventMatches(event, filter) {
+			events = append(events, event)
+		}
+	}
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].Height != events[j].Height {
+			return events[i].Height > events[j].Height
+		}
+		return events[i].TxID > events[j].TxID
+	})
+	items := pageSlice(events, limit, offset)
+	writeJSON(w, listResponse[xns.Event]{
+		Limit:  limit,
+		Offset: offset,
+		Count:  len(items),
+		Items:  items,
+	})
+}
+
+func (s *Server) nameEntry(name string) (xns.Entry, uint64, bool, error) {
+	s.mu.RLock()
+	ready := s.ready
+	height := s.state.Height
+	entry, overlay := s.state.OverlayNames[name]
+	s.mu.RUnlock()
+	if !ready {
+		return xns.Entry{}, height, false, nil
+	}
+	if overlay {
+		return entry, height, true, nil
+	}
+	entry, err := s.db.LookupName(name)
+	return entry, height, true, err
+}
+
+func nameView(entry xns.Entry, height uint64) nameResponse {
+	var remaining uint64
+	active := entry.ExpirationHeight > height
+	if active {
+		remaining = entry.ExpirationHeight - height
+	}
+	return nameResponse{
+		Name:             entry.Name,
+		OwnerKey:         entry.OwnerKey,
+		ExpirationHeight: entry.ExpirationHeight,
+		FirstClaimHeight: entry.FirstClaimHeight,
+		LastUpdateHeight: entry.LastUpdateHeight,
+		RemainingBlocks:  remaining,
+		Active:           active,
+		Finalized:        finalized(entry, height),
+		SourceTxIDs:      entry.SourceTxIDs,
+	}
+}
+
+func finalized(entry xns.Entry, height uint64) bool {
+	return height >= entry.LastUpdateHeight+10
+}
+
+func allowQuery(r *http.Request, names ...string) bool {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		allowed[name] = true
+	}
+	for name := range r.URL.Query() {
+		if !allowed[name] {
+			return false
+		}
+	}
+	return true
+}
+
+func page(r *http.Request) (int, int, error) {
+	limit, err := queryInt(r, "limit", 50)
+	if err != nil {
+		return 0, 0, err
+	}
+	if limit < 1 {
+		return 0, 0, fmt.Errorf("limit must be at least 1")
+	}
+	offset, err := queryInt(r, "offset", 0)
+	if err != nil {
+		return 0, 0, err
+	}
+	if offset < 0 {
+		return 0, 0, fmt.Errorf("offset must be at least 0")
+	}
+	return limit, offset, nil
+}
+
+func queryInt(r *http.Request, name string, fallback int) (int, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer", name)
+	}
+	return value, nil
+}
+
+func pageSlice[T any](items []T, limit, offset int) []T {
+	if offset >= len(items) {
+		return []T{}
+	}
+	end := offset + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	return items[offset:end]
+}
+
+func validNameQuery(q string) error {
+	if q == "" {
+		return nil
+	}
+	if len(q) > xns.NameSize {
+		return fmt.Errorf("q must be at most %d bytes", xns.NameSize)
+	}
+	for i := 0; i < len(q); i++ {
+		c := q[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return fmt.Errorf("q may only contain lowercase a-z, 0-9, and -")
+		}
+	}
+	return nil
+}
+
+func nameMatches(entry xns.Entry, filter store.NameFilter) bool {
+	if filter.Query != "" && !strings.Contains(entry.Name, filter.Query) {
+		return false
+	}
+	if filter.OwnerKey != "" && entry.OwnerKey != filter.OwnerKey {
+		return false
+	}
+	return true
+}
+
+func eventFilter(r *http.Request) (store.EventFilter, error) {
+	filter := store.EventFilter{
+		Name:     strings.TrimSpace(r.URL.Query().Get("name")),
+		OwnerKey: strings.TrimSpace(r.URL.Query().Get("owner_key")),
+		Action:   strings.TrimSpace(r.URL.Query().Get("action")),
+		Reason:   strings.TrimSpace(r.URL.Query().Get("reason")),
+	}
+	if filter.Name != "" {
+		if err := xns.ValidName(filter.Name); err != nil {
+			return store.EventFilter{}, err
+		}
+	}
+	if filter.OwnerKey != "" {
+		if _, err := xns.DecodeOwnerKey(filter.OwnerKey); err != nil {
+			return store.EventFilter{}, err
+		}
+	}
+	if filter.Action != "" && filter.Action != "claimed" && filter.Action != "renewed" && filter.Action != "ignored" {
+		return store.EventFilter{}, fmt.Errorf("action must be claimed, renewed, or ignored")
+	}
+	if filter.Reason != "" && !validReason(filter.Reason) {
+		return store.EventFilter{}, fmt.Errorf("unsupported reason")
+	}
+	heightMin, err := queryUint(r, "height_min")
+	if err != nil {
+		return store.EventFilter{}, err
+	}
+	heightMax, err := queryUint(r, "height_max")
+	if err != nil {
+		return store.EventFilter{}, err
+	}
+	if heightMax != 0 && heightMin > heightMax {
+		return store.EventFilter{}, fmt.Errorf("height_min must be less than or equal to height_max")
+	}
+	filter.HeightMin = heightMin
+	filter.HeightMax = heightMax
+	return filter, nil
+}
+
+func queryUint(r *http.Request, name string) (uint64, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an unsigned integer", name)
+	}
+	return value, nil
+}
+
+func validReason(reason string) bool {
+	switch reason {
+	case xns.ReasonInvalidAmount,
+		xns.ReasonInvalidName,
+		xns.ReasonInvalidOwner,
+		xns.ReasonInvalidPayload,
+		xns.ReasonActiveForDifferentOwner:
+		return true
+	default:
+		return false
+	}
+}
+
+func eventMatches(event xns.Event, filter store.EventFilter) bool {
+	if filter.Name != "" && event.Name != filter.Name {
+		return false
+	}
+	if filter.OwnerKey != "" && event.OwnerKey != filter.OwnerKey {
+		return false
+	}
+	if filter.Action != "" && event.Action != filter.Action {
+		return false
+	}
+	if filter.Reason != "" && event.Reason != filter.Reason {
+		return false
+	}
+	if filter.HeightMin != 0 && event.Height < filter.HeightMin {
+		return false
+	}
+	if filter.HeightMax != 0 && event.Height > filter.HeightMax {
+		return false
+	}
+	return true
+}
+
+func validTxID(txid string) error {
+	if len(txid) != 64 {
+		return fmt.Errorf("txid must be 32 bytes as hex")
+	}
+	if _, err := hex.DecodeString(txid); err != nil {
+		return fmt.Errorf("txid must be hex")
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
