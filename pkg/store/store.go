@@ -21,7 +21,7 @@ type Snapshot struct {
 	Events          []xns.Event
 }
 
-const CurrentStateVersion uint64 = 1
+const CurrentStateVersion uint64 = 2
 
 type DB struct {
 	db *sql.DB

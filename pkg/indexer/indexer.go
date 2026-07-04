@@ -822,11 +822,11 @@ func (s *Server) sortTransfers(transfers []monero.Transfer, walletHeight uint64)
 func (s *Server) applyIncremental(working map[string]xns.Entry, transfer monero.Transfer, payload *xns.Payload, invalid string) (xns.Event, error) {
 	years, err := xns.YearsFromAmount(transfer.Amount)
 	if err != nil {
-		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Action: "ignored", Reason: err.Error()}, nil
+		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Action: "ignored", Reason: xns.ReasonInvalidAmount}, nil
 	}
 	if payload == nil {
 		if invalid == "" {
-			invalid = "missing XNS payload"
+			invalid = xns.ReasonInvalidPayload
 		}
 		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Action: "ignored", Reason: invalid}, nil
 	}
@@ -851,7 +851,7 @@ func (s *Server) applyIncremental(working map[string]xns.Entry, transfer monero.
 		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "claimed", ExpirationHeight: expires}, nil
 	}
 	if existing.OwnerKey != owner {
-		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "ignored", Reason: "name is already active for a different owner", PreviousExpirationHeight: existing.ExpirationHeight}, nil
+		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "ignored", Reason: xns.ReasonActiveForDifferentOwner, PreviousExpirationHeight: existing.ExpirationHeight}, nil
 	}
 
 	prev := existing.ExpirationHeight
@@ -931,17 +931,21 @@ func (s *Server) payloadForTx(transfer monero.Transfer) (*xns.Payload, string, e
 	}
 	extra, err := monero.DecodeExtra(tx.AsJSON)
 	if err != nil {
-		return nil, err.Error(), nil
+		return nil, xns.ReasonInvalidPayload, nil
 	}
 	payloads, err := xns.ExtractPayloads(extra)
 	if err != nil {
-		return nil, err.Error(), nil
+		var payloadErr xns.PayloadError
+		if errors.As(err, &payloadErr) {
+			return nil, payloadErr.Reason, nil
+		}
+		return nil, xns.ReasonInvalidPayload, nil
 	}
 	if len(payloads) == 0 {
-		return nil, "missing XNS payload", nil
+		return nil, xns.ReasonInvalidPayload, nil
 	}
 	if len(payloads) > 1 {
-		return nil, "multiple XNS payloads", nil
+		return nil, xns.ReasonInvalidPayload, nil
 	}
 	return &payloads[0], "", nil
 }

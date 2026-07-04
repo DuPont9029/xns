@@ -13,6 +13,14 @@ type Event struct {
 	ExpirationHeight         uint64 `json:"expiration_height,omitempty"`
 }
 
+const (
+	ReasonInvalidAmount           = "INVALID_AMOUNT"
+	ReasonInvalidName             = "INVALID_NAME"
+	ReasonInvalidOwner            = "INVALID_OWNER"
+	ReasonInvalidPayload          = "INVALID_PAYLOAD"
+	ReasonActiveForDifferentOwner = "ACTIVE_FOR_DIFFERENT_OWNER"
+)
+
 type Entry struct {
 	Name             string   `json:"name"`
 	OwnerKey         string   `json:"owner_key"`
@@ -33,11 +41,11 @@ func NewRegistry() Registry {
 func (r Registry) Apply(txid string, height, amount uint64, payload *Payload, invalid string) Event {
 	years, err := YearsFromAmount(amount)
 	if err != nil {
-		return Event{TxID: txid, Height: height, Amount: amount, Action: "ignored", Reason: err.Error()}
+		return Event{TxID: txid, Height: height, Amount: amount, Action: "ignored", Reason: ReasonInvalidAmount}
 	}
 	if payload == nil {
 		if invalid == "" {
-			invalid = "missing XNS payload"
+			invalid = ReasonInvalidPayload
 		}
 		return Event{TxID: txid, Height: height, Amount: amount, Years: years, Action: "ignored", Reason: invalid}
 	}
@@ -59,7 +67,7 @@ func (r Registry) Apply(txid string, height, amount uint64, payload *Payload, in
 		return Event{TxID: txid, Height: height, Amount: amount, Years: years, Name: name, OwnerKey: owner, Action: "claimed", ExpirationHeight: expires}
 	}
 	if existing.OwnerKey != owner {
-		return Event{TxID: txid, Height: height, Amount: amount, Years: years, Name: name, OwnerKey: owner, Action: "ignored", Reason: "name is already active for a different owner", PreviousExpirationHeight: existing.ExpirationHeight}
+		return Event{TxID: txid, Height: height, Amount: amount, Years: years, Name: name, OwnerKey: owner, Action: "ignored", Reason: ReasonActiveForDifferentOwner, PreviousExpirationHeight: existing.ExpirationHeight}
 	}
 
 	prev := existing.ExpirationHeight

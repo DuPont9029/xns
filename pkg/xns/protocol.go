@@ -24,6 +24,19 @@ type Payload struct {
 	PayloadHex string `json:"payload_hex"`
 }
 
+type PayloadError struct {
+	Reason string
+	Err    error
+}
+
+func (e PayloadError) Error() string {
+	return e.Err.Error()
+}
+
+func (e PayloadError) Unwrap() error {
+	return e.Err
+}
+
 func ValidName(name string) error {
 	if len(name) < 1 || len(name) > NameSize {
 		return fmt.Errorf("name must be 1..%d bytes", NameSize)
@@ -96,11 +109,11 @@ func DecodePayload(raw []byte) (Payload, error) {
 	}
 	name, err := DecodeName(raw[:NameSize])
 	if err != nil {
-		return Payload{}, err
+		return Payload{}, PayloadError{Reason: ReasonInvalidName, Err: err}
 	}
 	owner, err := DecodeOwnerKey(hex.EncodeToString(raw[NameSize:]))
 	if err != nil {
-		return Payload{}, err
+		return Payload{}, PayloadError{Reason: ReasonInvalidOwner, Err: err}
 	}
 	return Payload{
 		Name:       name,
