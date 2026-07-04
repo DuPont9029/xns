@@ -137,7 +137,9 @@ func Run(cfg Config) error {
 		snap = store.Snapshot{Names: make(map[string]xns.Entry)}
 	}
 	defer db.Close()
-	if ok, err := snapshotMatchesChain(snap, daemon); err != nil {
+	if hasStoredState(snap) && snap.StateVersion != store.CurrentStateVersion {
+		snap = store.Snapshot{Names: make(map[string]xns.Entry)}
+	} else if ok, err := snapshotMatchesChain(snap, daemon); err != nil {
 		log.Printf("stored state not served: %v", err)
 		snap = store.Snapshot{Names: make(map[string]xns.Entry)}
 	} else if !ok {
@@ -447,6 +449,10 @@ func logScanDone(elapsed time.Duration, result scanResult) {
 	log.Printf("scan: done in %s, durable height %d, processed %d recent events, promoted %d", elapsed, result.Durable.Height, result.ProcessedEvents, len(result.PromoteEvents))
 }
 
+func hasStoredState(snap store.Snapshot) bool {
+	return snap.Height != 0 || snap.BlockHash != "" || snap.ProtocolAddress != ""
+}
+
 func overlayState(visible, durable State) State {
 	overlay := State{
 		Height:             visible.Height,
@@ -504,6 +510,10 @@ func (s *Server) scanIncrementalOnce() (scanResult, error) {
 	}
 	if snap.ProtocolAddress != xns.ProtocolAddress(s.cfg.Stagenet) && (snap.ProtocolAddress != "" || snap.Height != 0) {
 		return scanResult{}, errors.New("stored state belongs to another XNS protocol address")
+	}
+	if hasStoredState(snap) && snap.StateVersion != store.CurrentStateVersion {
+		log.Print("scan: state version changed, rebuilding full state")
+		return s.scanFullFromWallet(walletHeight, tipHash)
 	}
 	if snap.Height == 0 || snap.BlockHash == "" {
 		log.Print("scan: no durable anchor, rebuilding full state")

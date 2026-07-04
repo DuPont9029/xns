@@ -16,9 +16,12 @@ type Snapshot struct {
 	Height          uint64
 	BlockHash       string
 	ProtocolAddress string
+	StateVersion    uint64
 	Names           map[string]xns.Entry
 	Events          []xns.Event
 }
+
+const CurrentStateVersion uint64 = 1
 
 type DB struct {
 	db *sql.DB
@@ -127,8 +130,20 @@ func (s *DB) LoadMeta() (Snapshot, error) {
 }
 
 func (s *DB) loadMeta(snap *Snapshot) error {
+	var stateVersionText string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'state_version'`).Scan(&stateVersionText)
+	if err == nil {
+		stateVersion, err := strconv.ParseUint(stateVersionText, 10, 64)
+		if err != nil {
+			return err
+		}
+		snap.StateVersion = stateVersion
+	} else if err != sql.ErrNoRows {
+		return err
+	}
+
 	var heightText string
-	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'height'`).Scan(&heightText)
+	err = s.db.QueryRow(`SELECT value FROM meta WHERE key = 'height'`).Scan(&heightText)
 	if err == nil {
 		height, err := strconv.ParseUint(heightText, 10, 64)
 		if err != nil {
@@ -245,6 +260,9 @@ func (s *DB) Save(snap Snapshot) error {
 	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES('height', ?)`, strconv.FormatUint(snap.Height, 10)); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES('state_version', ?)`, strconv.FormatUint(CurrentStateVersion, 10)); err != nil {
+		return err
+	}
 	if snap.BlockHash != "" {
 		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES('block_hash', ?)`, snap.BlockHash); err != nil {
 			return err
@@ -333,6 +351,9 @@ WHERE name = ?`, event.ExpirationHeight, event.Height, event.Name)
 		}
 	}
 	if err := upsertMeta(tx, "height", strconv.FormatUint(height, 10)); err != nil {
+		return err
+	}
+	if err := upsertMeta(tx, "state_version", strconv.FormatUint(CurrentStateVersion, 10)); err != nil {
 		return err
 	}
 	if blockHash != "" {
