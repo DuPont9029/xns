@@ -45,9 +45,9 @@ func usage(out *os.File) {
 	fmt.Fprintln(out, "  xns <command> [options]")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Commands:")
-	fmt.Fprintln(out, "  claim    create a Monero transaction that buys an XNS name once, forever")
-	fmt.Fprintln(out, "  lookup   resolve an XNS name through an indexer")
-	fmt.Fprintln(out, "  indexer  scan the protocol wallet and serve XNS lookup data")
+	fmt.Fprintln(out, "  claim    create a Monero transaction that buys an MNS name once, forever")
+	fmt.Fprintln(out, "  lookup   resolve an MNS name through an indexer")
+	fmt.Fprintln(out, "  indexer  scan the protocol wallet and serve MNS lookup data")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Run 'xns <command> --help' for command options.")
 }
@@ -120,7 +120,7 @@ func claimFlags(cfg *claim.Config) *pflag.FlagSet {
 	fs.BoolVar(&cfg.Stagenet, "stagenet", false, "use stagenet")
 	fs.StringVar(&cfg.WalletFile, "wallet-file", "", "Monero wallet file")
 	fs.StringVar(&cfg.WalletPassword, "wallet-password", "", "Monero wallet password")
-	fs.StringVar(&cfg.Name, "name", "", "XNS name")
+	fs.StringVar(&cfg.Name, "name", "", "MNS name")
 	fs.StringVar(&cfg.Owner, "owner", "", "32-byte Ed25519 owner public key as hex")
 	fs.StringVar(&cfg.Node, "node", "", "Monero daemon RPC URL")
 	return fs

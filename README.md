@@ -1,26 +1,12 @@
-<div align="center">
-  <a href="https://xns.rocks">
-    <img src="assets/xns-logo.svg" width="340" alt="XNS - eXile Name System">
-  </a>
+# MNS
 
-  [Website](https://xns.rocks) ·
-  [Documentation](https://xns.rocks/docs) ·
-  [indeXer](https://indexer.xns.rocks) ·
-  [Donate](https://xns.rocks/donate)
-</div>
+MNS is a Monero-native name system with a one-time payment. It is a fork of
+[XNS](https://github.com/exilens/xns), the eXile Name System: like XNS it has
+no blockchain, token or consensus of its own and uses Monero as its only
+source of truth. Unlike XNS, a name is bought once and never expires.
 
-## XNS
+## One-time payment
 
-XNS is the eXile Name System, the name system for the exile. Built on Monero,
-it is uncensorable, unstoppable, unsquattable and unseizable.
-
-It is the alternative to DNS and other name systems for the free men. Unlike
-other alternatives, XNS does not invent yet another blockchain, token or
-consensus. It is purely built on Monero and makes it the only source of truth.
-
-## One-time payment fork
-
-This fork replaces XNS yearly payments with a single, one-time payment.
 A name belongs forever to the first valid claim that pays its price, and
 every later claim for it is ignored. There are no renewals and no expiry.
 
@@ -34,36 +20,36 @@ the price is accepted, and the whole amount is burned:
 | 6-8 bytes   | 0.1 XMR  |
 | 9+ bytes    | 0.02 XMR |
 
-The protocol wallet is derived from `"XNS+"` instead of `"XNS"`, so this
-registry is separate from upstream XNS: claims made on one never appear in
-the other. Payments to the upstream XNS address are not seen by this
-indeXer. The protocol addresses of this fork are:
+The protocol wallet is derived from `"MNS"` instead of `"XNS"`, so the MNS
+registry is separate from XNS: claims made on one never appear in the other,
+and payments to the XNS address are not seen by an MNS indexer. The MNS
+protocol addresses are:
 
-- mainnet: `45nXRoLM4ukRJpuL9J1r7pb4vFjrQppzQBZa7hvHAdaBZ1jyEfzhkCzb4W3FbyKCFMWN9rT5EUjzTaNBgS6NCeNj4xX3dVw`
-- stagenet: `55zZWeFJiWrRJpuL9J1r7pb4vFjrQppzQBZa7hvHAdaBZ1jyEfzhkCzb4W3FbyKCFMWN9rT5EUjzTaNBgS6NCeNj53Yviiu`
+- mainnet: `49U1Cjvab1f4YA4fNh4CEP63b5i31tjYoiS7fRcSUKeWa1x1KWufPp6b4W3FbyKCFMWN9rT5EUjzTaNBgS6NCeNj544dRrk`
+- stagenet: `59g3HaqYEcm4YA4fNh4CEP63b5i31tjYoiS7fRcSUKeWa1x1KWufPp6b4W3FbyKCFMWN9rT5EUjzTaNBgS6NCeNj52yhCNe`
 
 `xns claim` sends to them automatically; derive them yourself rather than
 trusting copied strings.
 
 ## Repository
 
-This is the canonical Go implementation of XNS. It builds a single `xns`
+This is the Go implementation of MNS. It builds a single `xns`
 binary with three commands:
 
 - `xns claim` buys a name with a one-time payment.
 - `xns indexer` reconstructs the registry and serves the lookup API.
-- `xns lookup` resolves a name through an indeXer.
+- `xns lookup` resolves a name through an indexer.
 
 The protocol implementation is also available as Go packages under `pkg/`.
-Protocol details and complete usage guides belong in the
-[documentation](https://xns.rocks/docs).
+Apart from the payment rules above, the protocol follows the
+[XNS documentation](https://xns.rocks/docs).
 
 ## Build
 
-XNS requires Go and `monero-wallet-rpc`.
+MNS requires Go and `monero-wallet-rpc`.
 
 ```sh
-git clone https://github.com/exilens/xns
+git clone https://github.com/DuPont9029/xns
 cd xns
 go build -o xns ./cmd/xns
 ```
@@ -82,7 +68,7 @@ Buy a name (one-time payment, never expires):
   --node <monero-node-url>
 ```
 
-Run an indeXer:
+Run an indexer:
 
 ```sh
 ./xns indexer \

@@ -6,7 +6,7 @@ const (
 	TestnetAddressPrefix  = uint64(53)
 
 	ProtocolViewSecret          = "935830fc11250e25153160951c1ba9152e5fee00763890314b67532ae6385607"
-	ProtocolSpendPublicKeyInput = "XNS+"
+	ProtocolSpendPublicKeyInput = "MNS"
 
 	MainnetProtocolRestoreHeight  = uint64(3690551)
 	StagenetProtocolRestoreHeight = uint64(2135563)
