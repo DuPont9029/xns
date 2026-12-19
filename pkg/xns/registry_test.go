@@ -32,7 +32,7 @@ func TestApplyOneTimePermanent(t *testing.T) {
 	}
 
 	ev := r.Apply("tx1", 100, AtomicUnits, alice, "")
-	if ev.Action != "claimed" || ev.ExpirationHeight != PermanentHeight {
+	if ev.Action != "claimed" || r.Names["alice"].ExpirationHeight != PermanentHeight {
 		t.Fatalf("claim: got %+v", ev)
 	}
 

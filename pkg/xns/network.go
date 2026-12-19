@@ -5,8 +5,8 @@ const (
 	StagenetAddressPrefix = uint64(24)
 	TestnetAddressPrefix  = uint64(53)
 
-	MainnetProtocolRestoreHeight  = uint64(3690551)
-	StagenetProtocolRestoreHeight = uint64(2135563)
+	MainnetProtocolRestoreHeight  = uint64(3831000)
+	StagenetProtocolRestoreHeight = uint64(2275000)
 	TestnetProtocolRestoreHeight  = uint64(3018160)
 )
 

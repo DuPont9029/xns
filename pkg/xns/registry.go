@@ -1,16 +1,36 @@
 package xns
 
+import "encoding/json"
+
 type Event struct {
 	TxID                     string `json:"txid"`
 	Height                   uint64 `json:"height"`
 	Amount                   uint64 `json:"amount_atomic"`
-	Years                    uint64 `json:"years"`
+	Years                    uint64 `json:"years,omitempty"`
 	Name                     string `json:"name,omitempty"`
 	OwnerKey                 string `json:"owner_key,omitempty"`
 	Action                   string `json:"action"`
 	Reason                   string `json:"reason,omitempty"`
 	PreviousExpirationHeight uint64 `json:"previous_expiration_height,omitempty"`
 	ExpirationHeight         uint64 `json:"expiration_height,omitempty"`
+}
+
+// MarshalJSON hides the PermanentHeight sentinel: an event for a permanent
+// name reports permanent=true and no expiration height.
+func (e Event) MarshalJSON() ([]byte, error) {
+	type plain Event
+	out := struct {
+		plain
+		Permanent bool `json:"permanent,omitempty"`
+	}{plain: plain(e)}
+	if out.ExpirationHeight == PermanentHeight {
+		out.ExpirationHeight = 0
+		out.Permanent = true
+	}
+	if out.PreviousExpirationHeight == PermanentHeight {
+		out.PreviousExpirationHeight = 0
+	}
+	return json.Marshal(out)
 }
 
 const (
@@ -75,7 +95,7 @@ func ApplyClaim(existing *Entry, txid string, height, amount uint64, payload *Pa
 		if existing.OwnerKey == owner {
 			reason = ReasonAlreadyOwned
 		}
-		return Event{TxID: txid, Height: height, Amount: amount, Name: name, OwnerKey: owner, Action: "ignored", Reason: reason, PreviousExpirationHeight: existing.ExpirationHeight}, nil
+		return Event{TxID: txid, Height: height, Amount: amount, Name: name, OwnerKey: owner, Action: "ignored", Reason: reason}, nil
 	}
 	entry := Entry{
 		Name:             name,
