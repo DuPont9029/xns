@@ -4,15 +4,19 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 )
+
+// PermanentHeight is the expiration height stored for every owned name.
+// Names are bought once and never expire. It is the largest value that
+// fits in a signed 64-bit SQLite INTEGER.
+const PermanentHeight = uint64(math.MaxInt64)
 
 const (
 	NameSize       = 32
 	OwnerKeySize   = 32
 	PayloadSize    = NameSize + OwnerKeySize
 	AtomicUnits    = uint64(1_000_000_000_000)
-	YearAmount     = AtomicUnits / 100
-	BlocksPerYear  = uint64(365 * 24 * 60 * 60 / 120)
 	TxExtraNonce   = byte(0x02)
 	TxExtraPubKey  = byte(0x01)
 	TxExtraAddKeys = byte(0x04)
@@ -141,14 +145,34 @@ func DecodeOwnerKey(ownerKeyHex string) ([OwnerKeySize]byte, error) {
 	return out, nil
 }
 
-func YearsFromAmount(amount uint64) (uint64, error) {
-	if amount < YearAmount {
-		return 0, errors.New("amount is below 0.01 XMR")
+// PriceForName returns the one-time price, in atomic units, of a name.
+// Shorter names are rarer, so they cost more:
+//
+//	1-3 bytes  10    XMR
+//	4-5 bytes  1     XMR
+//	6-8 bytes  0.1   XMR
+//	9+  bytes  0.02  XMR
+func PriceForName(name string) uint64 {
+	switch n := len(name); {
+	case n <= 3:
+		return 10 * AtomicUnits
+	case n <= 5:
+		return AtomicUnits
+	case n <= 8:
+		return AtomicUnits / 10
+	default:
+		return AtomicUnits / 50
 	}
-	if amount%YearAmount != 0 {
-		return 0, errors.New("amount is not a whole multiple of 0.01 XMR")
+}
+
+// CheckAmount reports whether amount pays for name. Paying more than the
+// price is accepted; the whole amount is burned either way.
+func CheckAmount(name string, amount uint64) error {
+	price := PriceForName(name)
+	if amount < price {
+		return fmt.Errorf("amount %d is below the price %d for a %d-byte name", amount, price, len(name))
 	}
-	return amount / YearAmount, nil
+	return nil
 }
 
 func isNameChar(c byte) bool {

@@ -19,6 +19,7 @@ const (
 	ReasonInvalidOwner            = "INVALID_OWNER"
 	ReasonInvalidPayload          = "INVALID_PAYLOAD"
 	ReasonActiveForDifferentOwner = "ACTIVE_FOR_DIFFERENT_OWNER"
+	ReasonAlreadyOwned            = "ALREADY_OWNED"
 )
 
 type Entry struct {
@@ -39,41 +40,50 @@ func NewRegistry() Registry {
 }
 
 func (r Registry) Apply(txid string, height, amount uint64, payload *Payload, invalid string) Event {
-	years, err := YearsFromAmount(amount)
-	if err != nil {
-		return Event{TxID: txid, Height: height, Amount: amount, Action: "ignored", Reason: ReasonInvalidAmount}
+	var existing *Entry
+	if payload != nil {
+		if e, ok := r.Names[payload.Name]; ok {
+			existing = &e
+		}
 	}
+	event, entry := ApplyClaim(existing, txid, height, amount, payload, invalid)
+	if entry != nil {
+		r.Names[entry.Name] = *entry
+	}
+	return event
+}
+
+// ApplyClaim applies one protocol transfer to the current entry for its name
+// (nil if the name was never claimed). Names are bought once and never expire:
+// the first valid claim that pays PriceForName owns the name forever, and every
+// later claim for it is ignored. The returned entry is non-nil only when the
+// registry changes.
+func ApplyClaim(existing *Entry, txid string, height, amount uint64, payload *Payload, invalid string) (Event, *Entry) {
 	if payload == nil {
 		if invalid == "" {
 			invalid = ReasonInvalidPayload
 		}
-		return Event{TxID: txid, Height: height, Amount: amount, Years: years, Action: "ignored", Reason: invalid}
+		return Event{TxID: txid, Height: height, Amount: amount, Action: "ignored", Reason: invalid}, nil
 	}
-
 	name := payload.Name
 	owner := payload.OwnerKey
-	extension := years * BlocksPerYear
-	existing, ok := r.Names[name]
-	if !ok || existing.ExpirationHeight <= height {
-		expires := height + extension
-		r.Names[name] = Entry{
-			Name:             name,
-			OwnerKey:         owner,
-			ExpirationHeight: expires,
-			FirstClaimHeight: height,
-			LastUpdateHeight: height,
-			SourceTxIDs:      []string{txid},
+	if err := CheckAmount(name, amount); err != nil {
+		return Event{TxID: txid, Height: height, Amount: amount, Name: name, OwnerKey: owner, Action: "ignored", Reason: ReasonInvalidAmount}, nil
+	}
+	if existing != nil {
+		reason := ReasonActiveForDifferentOwner
+		if existing.OwnerKey == owner {
+			reason = ReasonAlreadyOwned
 		}
-		return Event{TxID: txid, Height: height, Amount: amount, Years: years, Name: name, OwnerKey: owner, Action: "claimed", ExpirationHeight: expires}
+		return Event{TxID: txid, Height: height, Amount: amount, Name: name, OwnerKey: owner, Action: "ignored", Reason: reason, PreviousExpirationHeight: existing.ExpirationHeight}, nil
 	}
-	if existing.OwnerKey != owner {
-		return Event{TxID: txid, Height: height, Amount: amount, Years: years, Name: name, OwnerKey: owner, Action: "ignored", Reason: ReasonActiveForDifferentOwner, PreviousExpirationHeight: existing.ExpirationHeight}
+	entry := Entry{
+		Name:             name,
+		OwnerKey:         owner,
+		ExpirationHeight: PermanentHeight,
+		FirstClaimHeight: height,
+		LastUpdateHeight: height,
+		SourceTxIDs:      []string{txid},
 	}
-
-	prev := existing.ExpirationHeight
-	existing.ExpirationHeight += extension
-	existing.LastUpdateHeight = height
-	existing.SourceTxIDs = append(existing.SourceTxIDs, txid)
-	r.Names[name] = existing
-	return Event{TxID: txid, Height: height, Amount: amount, Years: years, Name: name, OwnerKey: owner, Action: "renewed", PreviousExpirationHeight: prev, ExpirationHeight: existing.ExpirationHeight}
+	return Event{TxID: txid, Height: height, Amount: amount, Name: name, OwnerKey: owner, Action: "claimed", ExpirationHeight: PermanentHeight}, &entry
 }

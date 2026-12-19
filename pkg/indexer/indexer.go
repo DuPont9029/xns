@@ -52,6 +52,7 @@ type lookupResponse struct {
 	Found            bool     `json:"found"`
 	Name             string   `json:"name"`
 	OwnerKey         string   `json:"owner_key,omitempty"`
+	Permanent        bool     `json:"permanent,omitempty"`
 	ExpirationHeight uint64   `json:"expiration_height,omitempty"`
 	RemainingBlocks  uint64   `json:"remaining_blocks,omitempty"`
 	Finalized        bool     `json:"finalized"`
@@ -61,10 +62,11 @@ type lookupResponse struct {
 type nameResponse struct {
 	Name             string   `json:"name"`
 	OwnerKey         string   `json:"owner_key"`
-	ExpirationHeight uint64   `json:"expiration_height"`
+	Permanent        bool     `json:"permanent"`
+	ExpirationHeight uint64   `json:"expiration_height,omitempty"`
 	FirstClaimHeight uint64   `json:"first_claim_height"`
 	LastUpdateHeight uint64   `json:"last_update_height"`
-	RemainingBlocks  uint64   `json:"remaining_blocks"`
+	RemainingBlocks  uint64   `json:"remaining_blocks,omitempty"`
 	Active           bool     `json:"active"`
 	Finalized        bool     `json:"finalized"`
 	SourceTxIDs      []string `json:"source_txids"`
@@ -843,46 +845,21 @@ func (s *Server) sortTransfers(transfers []monero.Transfer, walletHeight uint64)
 }
 
 func (s *Server) applyIncremental(working map[string]xns.Entry, transfer monero.Transfer, payload *xns.Payload, invalid string) (xns.Event, error) {
-	years, err := xns.YearsFromAmount(transfer.Amount)
-	if err != nil {
-		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Action: "ignored", Reason: xns.ReasonInvalidAmount}, nil
-	}
-	if payload == nil {
-		if invalid == "" {
-			invalid = xns.ReasonInvalidPayload
+	var existing *xns.Entry
+	if payload != nil {
+		e, ok, err := s.incrementalEntry(working, payload.Name)
+		if err != nil {
+			return xns.Event{}, err
 		}
-		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Action: "ignored", Reason: invalid}, nil
-	}
-
-	name := payload.Name
-	owner := payload.OwnerKey
-	existing, ok, err := s.incrementalEntry(working, name)
-	if err != nil {
-		return xns.Event{}, err
-	}
-	extension := years * xns.BlocksPerYear
-	if !ok || existing.ExpirationHeight <= transfer.Height {
-		expires := transfer.Height + extension
-		working[name] = xns.Entry{
-			Name:             name,
-			OwnerKey:         owner,
-			ExpirationHeight: expires,
-			FirstClaimHeight: transfer.Height,
-			LastUpdateHeight: transfer.Height,
-			SourceTxIDs:      []string{transfer.TxID},
+		if ok {
+			existing = &e
 		}
-		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "claimed", ExpirationHeight: expires}, nil
 	}
-	if existing.OwnerKey != owner {
-		return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "ignored", Reason: xns.ReasonActiveForDifferentOwner, PreviousExpirationHeight: existing.ExpirationHeight}, nil
+	event, entry := xns.ApplyClaim(existing, transfer.TxID, transfer.Height, transfer.Amount, payload, invalid)
+	if entry != nil {
+		working[entry.Name] = *entry
 	}
-
-	prev := existing.ExpirationHeight
-	existing.ExpirationHeight += extension
-	existing.LastUpdateHeight = transfer.Height
-	existing.SourceTxIDs = append(existing.SourceTxIDs, transfer.TxID)
-	working[name] = existing
-	return xns.Event{TxID: transfer.TxID, Height: transfer.Height, Amount: transfer.Amount, Years: years, Name: name, OwnerKey: owner, Action: "renewed", PreviousExpirationHeight: prev, ExpirationHeight: existing.ExpirationHeight}, nil
+	return event, nil
 }
 
 func (s *Server) incrementalEntry(working map[string]xns.Entry, name string) (xns.Entry, bool, error) {
@@ -1016,12 +993,14 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, lookupResponse{Found: false, Name: name})
 		return
 	}
+	expiration, remaining, permanent := expiryView(entry, height)
 	writeJSON(w, lookupResponse{
 		Found:            true,
 		Name:             name,
 		OwnerKey:         entry.OwnerKey,
-		ExpirationHeight: entry.ExpirationHeight,
-		RemainingBlocks:  entry.ExpirationHeight - height,
+		Permanent:        permanent,
+		ExpirationHeight: expiration,
+		RemainingBlocks:  remaining,
 		Finalized:        finalized(entry, height),
 		SourceTxIDs:      entry.SourceTxIDs,
 	})
@@ -1252,16 +1231,26 @@ func (s *Server) nameEntry(name string) (xns.Entry, uint64, bool, error) {
 	return entry, height, true, err
 }
 
-func nameView(entry xns.Entry, height uint64) nameResponse {
-	var remaining uint64
-	active := entry.ExpirationHeight > height
-	if active {
+// expiryView hides the PermanentHeight sentinel from API responses: a
+// permanent name reports permanent=true and no expiration or remaining blocks.
+func expiryView(entry xns.Entry, height uint64) (expiration, remaining uint64, permanent bool) {
+	if entry.ExpirationHeight == xns.PermanentHeight {
+		return 0, 0, true
+	}
+	if entry.ExpirationHeight > height {
 		remaining = entry.ExpirationHeight - height
 	}
+	return entry.ExpirationHeight, remaining, false
+}
+
+func nameView(entry xns.Entry, height uint64) nameResponse {
+	active := entry.ExpirationHeight > height
+	expiration, remaining, permanent := expiryView(entry, height)
 	return nameResponse{
 		Name:             entry.Name,
 		OwnerKey:         entry.OwnerKey,
-		ExpirationHeight: entry.ExpirationHeight,
+		Permanent:        permanent,
+		ExpirationHeight: expiration,
 		FirstClaimHeight: entry.FirstClaimHeight,
 		LastUpdateHeight: entry.LastUpdateHeight,
 		RemainingBlocks:  remaining,

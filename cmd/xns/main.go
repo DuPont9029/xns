@@ -45,7 +45,7 @@ func usage(out *os.File) {
 	fmt.Fprintln(out, "  xns <command> [options]")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Commands:")
-	fmt.Fprintln(out, "  claim    create a Monero transaction that claims or renews an XNS name")
+	fmt.Fprintln(out, "  claim    create a Monero transaction that buys an XNS name once, forever")
 	fmt.Fprintln(out, "  lookup   resolve an XNS name through an indexer")
 	fmt.Fprintln(out, "  indexer  scan the protocol wallet and serve XNS lookup data")
 	fmt.Fprintln(out)
@@ -61,7 +61,7 @@ func runClaim(args []string) error {
 		}
 		return err
 	}
-	if err := requireFlags(fs, "wallet-file", "wallet-password", "name", "owner", "node", "years"); err != nil {
+	if err := requireFlags(fs, "wallet-file", "wallet-password", "name", "owner", "node"); err != nil {
 		fs.Usage()
 		return err
 	}
@@ -115,7 +115,7 @@ func runIndexer(args []string) error {
 }
 
 func claimFlags(cfg *claim.Config) *pflag.FlagSet {
-	fs := newFlagSet("claim", "xns claim --mainnet --wallet-file PATH --wallet-password PASS --name NAME --owner OWNER_KEY --node URL --years N")
+	fs := newFlagSet("claim", "xns claim --mainnet --wallet-file PATH --wallet-password PASS --name NAME --owner OWNER_KEY --node URL")
 	fs.BoolVar(&cfg.Mainnet, "mainnet", false, "use mainnet")
 	fs.BoolVar(&cfg.Stagenet, "stagenet", false, "use stagenet")
 	fs.StringVar(&cfg.WalletFile, "wallet-file", "", "Monero wallet file")
@@ -123,7 +123,6 @@ func claimFlags(cfg *claim.Config) *pflag.FlagSet {
 	fs.StringVar(&cfg.Name, "name", "", "XNS name")
 	fs.StringVar(&cfg.Owner, "owner", "", "32-byte Ed25519 owner public key as hex")
 	fs.StringVar(&cfg.Node, "node", "", "Monero daemon RPC URL")
-	fs.Uint64Var(&cfg.Years, "years", 0, "claim duration in years")
 	return fs
 }
 

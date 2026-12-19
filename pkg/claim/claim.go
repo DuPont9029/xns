@@ -27,14 +27,12 @@ type Config struct {
 	Name              string
 	Owner             string
 	Node              string
-	Years             uint64
 }
 
 type Result struct {
 	Network      string   `json:"network"`
 	Name         string   `json:"name"`
 	Owner        string   `json:"owner"`
-	Years        uint64   `json:"years"`
 	AmountAtomic uint64   `json:"amount_atomic"`
 	TxHashList   []string `json:"tx_hash_list"`
 }
@@ -56,9 +54,6 @@ func Run(cfg Config) (Result, error) {
 	}
 	if !cfg.WalletPasswordSet {
 		return Result{}, errors.New("wallet password must be specified")
-	}
-	if cfg.Years == 0 {
-		return Result{}, errors.New("years must be at least 1")
 	}
 	if cfg.Node == "" {
 		return Result{}, errors.New("node is required")
@@ -203,7 +198,7 @@ func run(cfg Config, payload [xns.PayloadSize]byte) (Result, error) {
 		)
 	}
 
-	amount := cfg.Years * xns.YearAmount
+	amount := xns.PriceForName(cfg.Name)
 	var transfer struct {
 		UnsignedTxSet string `json:"unsigned_txset"`
 	}
@@ -251,7 +246,6 @@ func run(cfg Config, payload [xns.PayloadSize]byte) (Result, error) {
 		Network:      xns.NetworkName(cfg.Stagenet),
 		Name:         cfg.Name,
 		Owner:        cfg.Owner,
-		Years:        cfg.Years,
 		AmountAtomic: amount,
 		TxHashList:   signed.TxHashList,
 	}, nil
