@@ -44,11 +44,12 @@ trusting copied strings.
 ## Repository
 
 This is the Go implementation of MNS. It builds a single `xns`
-binary with three commands:
+binary with four commands:
 
 - `xns claim` buys a name with a one-time payment.
 - `xns indexer` reconstructs the registry and serves the lookup API.
 - `xns lookup` resolves a name through an indexer.
+- `xns proxy` opens `NAME.mns` in a browser through Tor.
 
 The protocol implementation is also available as Go packages under `pkg/`.
 Apart from the payment rules above, the protocol follows the
@@ -95,5 +96,21 @@ Resolve a name:
   --indexer <xns-indexer-url> \
   <name>
 ```
+
+Open MNS names in a browser:
+
+```sh
+./xns proxy --indexer <mns-indexer-url>
+```
+
+The proxy listens on `socks5://127.0.0.1:9055`. Set the browser to use it as
+a SOCKS5 proxy with DNS through the proxy (Firefox: "Proxy DNS when using
+SOCKS v5"; Chrome: `--proxy-server=socks5://127.0.0.1:9055`), then open
+`http://NAME.mns/`. A name's owner key is the identity key of a Tor v3 onion
+service, so the proxy turns `NAME.mns` into that `.onion` address and
+connects through Tor. Labels to the left, as in `www.NAME.mns`, reach the
+service in the HTTP Host header. Every other host also goes through Tor.
+It needs a running Tor: `--tor` defaults to `127.0.0.1:9050`; use
+`127.0.0.1:9150` for the Tor started by Tor Browser.
 
 Use `--stagenet` instead of `--mainnet` when operating on stagenet.

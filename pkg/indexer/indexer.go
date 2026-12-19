@@ -1232,10 +1232,12 @@ func (s *Server) nameEntry(name string) (xns.Entry, uint64, bool, error) {
 }
 
 // expiryView hides the PermanentHeight sentinel from API responses: a
-// permanent name reports permanent=true and no expiration or remaining blocks.
+// permanent name reports permanent=true and no expiration height. It still
+// reports remaining blocks up to the sentinel, because XNS clients such as
+// xns-resolver treat remaining_blocks=0 as "not found".
 func expiryView(entry xns.Entry, height uint64) (expiration, remaining uint64, permanent bool) {
 	if entry.ExpirationHeight == xns.PermanentHeight {
-		return 0, 0, true
+		return 0, xns.PermanentHeight - height, true
 	}
 	if entry.ExpirationHeight > height {
 		remaining = entry.ExpirationHeight - height

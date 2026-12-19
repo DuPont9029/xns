@@ -9,6 +9,7 @@ import (
 	"github.com/exilens/xns/pkg/claim"
 	"github.com/exilens/xns/pkg/indexer"
 	"github.com/exilens/xns/pkg/lookup"
+	"github.com/exilens/xns/pkg/proxy"
 	"github.com/spf13/pflag"
 )
 
@@ -27,6 +28,8 @@ func main() {
 		err = runLookup(os.Args[2:])
 	case "indexer":
 		err = runIndexer(os.Args[2:])
+	case "proxy":
+		err = runProxy(os.Args[2:])
 	case "-h", "--help":
 		usage(os.Stderr)
 		return
@@ -48,6 +51,7 @@ func usage(out *os.File) {
 	fmt.Fprintln(out, "  claim    create a Monero transaction that buys an MNS name once, forever")
 	fmt.Fprintln(out, "  lookup   resolve an MNS name through an indexer")
 	fmt.Fprintln(out, "  indexer  scan the protocol wallet and serve MNS lookup data")
+	fmt.Fprintln(out, "  proxy    local SOCKS5 proxy that opens NAME.mns in a browser through Tor")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Run 'xns <command> --help' for command options.")
 }
@@ -112,6 +116,30 @@ func runIndexer(args []string) error {
 		return err
 	}
 	return indexer.Run(cfg)
+}
+
+func runProxy(args []string) error {
+	cfg := proxy.Config{}
+	fs := proxyFlags(&cfg)
+	if err := parseFlags(fs, args); err != nil {
+		if err == pflag.ErrHelp {
+			return nil
+		}
+		return err
+	}
+	if err := requireFlags(fs, "indexer"); err != nil {
+		fs.Usage()
+		return err
+	}
+	return proxy.Run(cfg)
+}
+
+func proxyFlags(cfg *proxy.Config) *pflag.FlagSet {
+	fs := newFlagSet("proxy", "xns proxy --indexer URL [--listen ADDR] [--tor ADDR]")
+	fs.StringVar(&cfg.Indexer, "indexer", "", "MNS indexer URL")
+	fs.StringVar(&cfg.Listen, "listen", "127.0.0.1:9055", "SOCKS5 address for the browser")
+	fs.StringVar(&cfg.Tor, "tor", "127.0.0.1:9050", "Tor SOCKS5 address (Tor Browser uses 127.0.0.1:9150)")
+	return fs
 }
 
 func claimFlags(cfg *claim.Config) *pflag.FlagSet {
