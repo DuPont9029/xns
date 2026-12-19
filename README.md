@@ -41,6 +41,28 @@ smaller counter works.
 `xns claim` sends to them automatically; derive them yourself rather than
 trusting copied strings.
 
+## Lookup page
+
+Every indexer serves a lookup page at its root URL, so anyone can look up an
+MNS name from a browser without installing anything: open the indexer's
+address, type a name, and see whether it is available (with its price) or
+who owns it, its `.onion` address and the Monero transaction that claimed
+it. Opening the site itself needs Tor Browser.
+
+The page talks only to the indexer that serves it; the API sends no CORS
+headers. To show whether independent indexers agree, the operator lists
+them with `--peer`, and the indexer asks them itself:
+
+```sh
+./xns indexer --mainnet --node <monero-node-url> --listen <listen-address> \
+  --data-dir <data-directory> \
+  --peer https://mns.example.org --peer https://mns.example.net
+```
+
+The page then shows each indexer's answer and warns when they disagree.
+`/compare?name=NAME` returns the same data as JSON. `deploy/` has a systemd
+unit and a Caddyfile for running a public indexer behind HTTPS.
+
 ## Repository
 
 This is the Go implementation of MNS. It builds a single `xns`

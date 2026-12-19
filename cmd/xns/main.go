@@ -167,6 +167,7 @@ func indexerFlags(cfg *indexer.Config) *pflag.FlagSet {
 	fs.StringVar(&cfg.Node, "node", "", "Monero daemon RPC URL")
 	fs.StringVar(&cfg.Listen, "listen", "", "HTTP listen address")
 	fs.StringVar(&cfg.DataDir, "data-dir", "", "state directory")
+	fs.StringArrayVar(&cfg.Peers, "peer", nil, "other MNS indexer URL to compare answers with (repeatable)")
 	return fs
 }
 

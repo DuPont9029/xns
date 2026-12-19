@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MNS lookup</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>MNS</h1>
+      <p class="tagline">Monero-native names, bought once and kept forever.</p>
+    </header>
+
+    <form id="search" autocomplete="off">
+      <label for="name" class="visually-hidden">Name</label>
+      <div class="field">
+        <input id="name" name="name" type="text" placeholder="name" spellcheck="false"
+               maxlength="32" pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" autofocus>
+        <span class="suffix">.mns</span>
+      </div>
+      <button type="submit">Look up</button>
+    </form>
+    <p id="hint" class="hint">Lowercase letters, digits and hyphens, up to 32 characters.</p>
+
+    <section id="result" hidden></section>
+    <section id="sources" hidden></section>
+
+    <footer>
+      <p>
+        This page asks the MNS indexer that serves it. An indexer reads Monero
+        and can be wrong or lie, so check that independent indexers agree, or
+        run your own.
+      </p>
+      <p>
+        Opening a name's site needs <a href="https://www.torproject.org/download/" rel="noreferrer">Tor Browser</a>.
+        <span id="network"></span>
+        <a href="https://github.com/DuPont9029/xns" rel="noreferrer">Source code</a>
+      </p>
+    </footer>
+  </main>
+</body>
+</html>

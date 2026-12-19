@@ -1,0 +1,38 @@
+# systemd unit for a public MNS indexer.
+#
+# Install:
+#   sudo useradd --system --home /var/lib/mns --create-home mns
+#   sudo install -m 755 xns /usr/local/bin/xns
+#   sudo install -m 755 monero-wallet-rpc /usr/local/bin/monero-wallet-rpc
+#   sudo cp mns-indexer.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now mns-indexer
+#
+# The indexer listens on localhost only; put a reverse proxy with HTTPS in
+# front of it (see Caddyfile). Point --node at a Monero node you trust,
+# ideally your own. Add a --peer line for each other MNS indexer the lookup
+# page should compare answers with.
+
+[Unit]
+Description=MNS indexer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mns
+Group=mns
+ExecStart=/usr/local/bin/xns indexer \
+  --mainnet \
+  --node http://127.0.0.1:18081 \
+  --listen 127.0.0.1:8080 \
+  --data-dir /var/lib/mns
+Restart=on-failure
+RestartSec=10
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/mns
+
+[Install]
+WantedBy=multi-user.target

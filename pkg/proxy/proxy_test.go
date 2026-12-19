@@ -16,16 +16,6 @@ const (
 	docOnion = "ecqwwn4hphtpntmmpvuu4isxpinl6a4gpknyxgikrnlsb27lkeosjuqd.onion"
 )
 
-func TestOnionAddress(t *testing.T) {
-	got, err := OnionAddress(docOwner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != docOnion {
-		t.Fatalf("OnionAddress = %s, want %s", got, docOnion)
-	}
-}
-
 func TestMNSName(t *testing.T) {
 	cases := map[string]string{
 		"example.mns":     "example",

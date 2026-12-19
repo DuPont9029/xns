@@ -1,11 +1,9 @@
-package proxy
+package xns
 
 import (
 	"crypto/sha3"
 	"encoding/base32"
 	"strings"
-
-	"github.com/exilens/xns/pkg/xns"
 )
 
 // OnionAddress returns the Tor v3 onion address whose identity key is the
@@ -13,7 +11,7 @@ import (
 //
 //	base32(pubkey || SHA3-256(".onion checksum" || pubkey || 0x03)[:2] || 0x03) + ".onion"
 func OnionAddress(ownerKeyHex string) (string, error) {
-	pub, err := xns.DecodeOwnerKey(ownerKeyHex)
+	pub, err := DecodeOwnerKey(ownerKeyHex)
 	if err != nil {
 		return "", err
 	}

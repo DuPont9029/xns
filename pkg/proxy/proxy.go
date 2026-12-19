@@ -164,7 +164,7 @@ func (s *Server) resolve(name string) (string, error) {
 	if len(out.SourceTxIDs) == 0 {
 		return "", errors.New("indexer returned no source transactions")
 	}
-	onion, err := OnionAddress(out.OwnerKey)
+	onion, err := xns.OnionAddress(out.OwnerKey)
 	if err != nil {
 		return "", fmt.Errorf("invalid owner key from indexer: %w", err)
 	}

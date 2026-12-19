@@ -35,6 +35,9 @@ type Config struct {
 	Node     string
 	Listen   string
 	DataDir  string
+	// Peers are other MNS indexers that /compare asks for the same name, so
+	// users can see whether independent indexers agree.
+	Peers []string
 }
 
 type State struct {
@@ -52,6 +55,7 @@ type lookupResponse struct {
 	Found            bool     `json:"found"`
 	Name             string   `json:"name"`
 	OwnerKey         string   `json:"owner_key,omitempty"`
+	OnionAddress     string   `json:"onion_address,omitempty"`
 	Permanent        bool     `json:"permanent,omitempty"`
 	ExpirationHeight uint64   `json:"expiration_height,omitempty"`
 	RemainingBlocks  uint64   `json:"remaining_blocks,omitempty"`
@@ -206,6 +210,8 @@ func Run(cfg Config) error {
 	mux.HandleFunc("/names/", s.handleName)
 	mux.HandleFunc("/events", s.handleEvents)
 	mux.HandleFunc("/events/", s.handleEvent)
+	mux.HandleFunc("/compare", s.handleCompare)
+	mux.Handle("/", webHandler())
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: mux}
 	errs := make(chan error, 1)
 	go func() {
@@ -962,10 +968,18 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	name := strings.TrimSpace(r.URL.Query().Get("name"))
-	if err := xns.ValidName(name); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	resp, status, err := s.lookup(strings.TrimSpace(r.URL.Query().Get("name")))
+	if err != nil {
+		writeError(w, status, err.Error())
 		return
+	}
+	writeJSON(w, resp)
+}
+
+// lookup answers a /lookup query. On error it also returns the HTTP status.
+func (s *Server) lookup(name string) (lookupResponse, int, error) {
+	if err := xns.ValidName(name); err != nil {
+		return lookupResponse{}, http.StatusBadRequest, err
 	}
 	s.mu.RLock()
 	ready := s.ready
@@ -973,37 +987,35 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 	entry, overlay := s.state.OverlayNames[name]
 	s.mu.RUnlock()
 	if !ready {
-		writeError(w, http.StatusServiceUnavailable, "indexer is synchronizing")
-		return
+		return lookupResponse{}, http.StatusServiceUnavailable, errors.New("indexer is synchronizing")
 	}
 	if !overlay {
 		var err error
 		entry, err = s.db.LookupName(name)
 		if errors.Is(err, sql.ErrNoRows) {
-			writeJSON(w, lookupResponse{Found: false, Name: name})
-			return
+			return lookupResponse{Found: false, Name: name}, 0, nil
 		}
 		if err != nil {
 			log.Printf("lookup %s: %v", name, err)
-			writeError(w, http.StatusInternalServerError, "indexer storage error")
-			return
+			return lookupResponse{}, http.StatusInternalServerError, errors.New("indexer storage error")
 		}
 	}
 	if entry.ExpirationHeight <= height {
-		writeJSON(w, lookupResponse{Found: false, Name: name})
-		return
+		return lookupResponse{Found: false, Name: name}, 0, nil
 	}
 	expiration, remaining, permanent := expiryView(entry, height)
-	writeJSON(w, lookupResponse{
+	onion, _ := xns.OnionAddress(entry.OwnerKey)
+	return lookupResponse{
 		Found:            true,
 		Name:             name,
 		OwnerKey:         entry.OwnerKey,
+		OnionAddress:     onion,
 		Permanent:        permanent,
 		ExpirationHeight: expiration,
 		RemainingBlocks:  remaining,
 		Finalized:        finalized(entry, height),
 		SourceTxIDs:      entry.SourceTxIDs,
-	})
+	}, 0, nil
 }
 
 func (s *Server) handleName(w http.ResponseWriter, r *http.Request) {

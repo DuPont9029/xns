@@ -1,0 +1,6 @@
+# Caddy serves the MNS indexer over HTTPS with an automatic certificate.
+# Replace mns.example.com with your domain and point its DNS at the server.
+mns.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+}
