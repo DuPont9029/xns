@@ -211,6 +211,7 @@ func Run(cfg Config) error {
 	mux.HandleFunc("/events", s.handleEvents)
 	mux.HandleFunc("/events/", s.handleEvent)
 	mux.HandleFunc("/compare", s.handleCompare)
+	mux.HandleFunc("/status", s.handleStatus)
 	mux.Handle("/", webHandler())
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: mux}
 	errs := make(chan error, 1)
@@ -1016,6 +1017,31 @@ func (s *Server) lookup(name string) (lookupResponse, int, error) {
 		Finalized:        finalized(entry, height),
 		SourceTxIDs:      entry.SourceTxIDs,
 	}, 0, nil
+}
+
+type statusResponse struct {
+	Network       string `json:"network"`
+	Ready         bool   `json:"ready"`
+	Height        uint64 `json:"height"`
+	DurableHeight uint64 `json:"durable_height"`
+}
+
+// handleStatus reports whether the indexer has finished its first scan and
+// the chain height its answers reflect.
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/status" {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	s.mu.RLock()
+	out := statusResponse{
+		Network:       xns.NetworkName(s.cfg.Stagenet),
+		Ready:         s.ready,
+		Height:        s.state.Height,
+		DurableHeight: s.state.DurableHeight,
+	}
+	s.mu.RUnlock()
+	writeJSON(w, out)
 }
 
 func (s *Server) handleName(w http.ResponseWriter, r *http.Request) {

@@ -63,6 +63,23 @@ The page then shows each indexer's answer and warns when they disagree.
 `/compare?name=NAME` returns the same data as JSON. `deploy/` has a systemd
 unit and a Caddyfile for running a public indexer behind HTTPS.
 
+## Website
+
+The public lookup site, https://dupont9029.github.io/xns/, needs no server.
+Every 30 minutes the `Registry site` GitHub Actions workflow runs an
+indexer on mainnet against a public Monero node, keeping its state in the
+Actions cache so each run only scans new blocks. `tools/sitegen` then writes
+the registry as `registry.json`, a search page that reads it, and one page
+per name at `n/NAME/`, and the workflow publishes them to GitHub Pages.
+
+Newly claimed names appear at the next rebuild. Set the repository
+variables `MNS_NODE`, `MNS_NETWORK` and `MNS_PEERS` to change the Monero
+node, the network, or the indexers the site compares with. The output is
+plain files, so it can be mirrored on any static host or onion service.
+
+Pushing a `v*` tag builds `xns` for Linux, macOS and Windows and attaches
+the binaries to a GitHub release.
+
 ## Repository
 
 This is the Go implementation of MNS. It builds a single `xns`

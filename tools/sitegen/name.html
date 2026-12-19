@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <title>{{.Name.Name}}.mns · MNS</title>
+  <meta name="description" content="{{.Name.Name}}.mns is owned forever on MNS. Site: {{.Name.OnionAddress}}">
+  <meta property="og:title" content="{{.Name.Name}}.mns">
+  <meta property="og:description" content="Owned forever on MNS, the Monero name system. Opens {{.Name.OnionAddress}} in Tor Browser.">
+  <meta property="og:type" content="website">
+  {{- if .SiteURL}}
+  <meta property="og:url" content="{{.SiteURL}}/n/{{pathEscape .Name.Name}}/">
+  {{- end}}
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+  <main>
+    <a class="back" href="../../">← Look up another name</a>
+    <div class="card">
+      <div class="head">
+        <h2>{{.Name.Name}}.mns</h2>
+        {{if .Name.Finalized}}<span class="badge owned">Owned forever</span>{{else}}<span class="badge pending">Confirming</span>{{end}}
+      </div>
+      <dl>
+        <div class="row"><dt>Site</dt><dd><a class="mono break" href="http://{{.Name.OnionAddress}}/" rel="noreferrer">{{.Name.OnionAddress}}</a></dd></div>
+        <div class="row"><dt>Owner key</dt><dd><span class="mono break">{{.Name.OwnerKey}}</span></dd></div>
+        <div class="row"><dt>Claimed in</dt><dd>
+          {{- range .Name.SourceTxIDs}}
+          {{if $.Explorer}}<a class="mono" href="{{$.Explorer}}{{.}}" rel="noreferrer">{{short .}}</a>{{else}}<span class="mono">{{short .}}</span>{{end}}
+          {{- end}}
+        </dd></div>
+        <div class="row"><dt>Since block</dt><dd>{{.Name.FirstClaimHeight}}</dd></div>
+      </dl>
+      {{if not .Name.Finalized}}<p class="note">The claim has fewer than 10 Monero confirmations. Until then a chain reorganization could still change the owner.</p>{{end}}
+      <p class="note">Open the site in Tor Browser: <a href="http://{{.Name.OnionAddress}}/" rel="noreferrer">open {{.Name.Name}}.mns</a></p>
+    </div>
+
+    <section>
+      <h3>Indexers</h3>
+      {{if .Disagree}}
+      <p class="warn">Other indexers disagree about this name: {{range $i, $p := .Disagree}}{{if $i}}, {{end}}{{$p}}{{end}}. Check it with an indexer you run before trusting it.</p>
+      {{else if .Agree}}
+      <p class="note">{{.Agree}} other indexer{{if gt .Agree 1}}s{{end}} gave the same owner when this page was built.</p>
+      {{else}}
+      <p class="note">No other indexer was compared, so this answer comes from one indexer only.</p>
+      {{end}}
+    </section>
+
+    <footer>
+      <p>Registry as of {{.Reg.Network}} block {{.Reg.Height}}, built {{.Reg.GeneratedAt.Format "2006-01-02 15:04 UTC"}}. It is rebuilt about every 30 minutes by an MNS indexer reading Monero; check it by running your own.</p>
+      <p><a href="../../registry.json">registry.json</a> · <a href="https://github.com/DuPont9029/xns" rel="noreferrer">Source code</a></p>
+    </footer>
+  </main>
+</body>
+</html>

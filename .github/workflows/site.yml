@@ -1,0 +1,113 @@
+# Rebuilds the MNS registry and publishes the static lookup site to GitHub
+# Pages. An indexer runs on the runner against a public Monero node, keeps
+# its state between runs in the Actions cache (so each run only scans new
+# blocks), and tools/sitegen turns its answers into static files.
+#
+# Optional repository variables (Settings → Secrets and variables → Actions):
+#   MNS_NODE     Monero daemon RPC URL (default below)
+#   MNS_NETWORK  mainnet or stagenet (default mainnet)
+#   MNS_PEERS    space-separated URLs of other MNS indexers to compare with
+name: Registry site
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-site
+  cancel-in-progress: false
+
+env:
+  MONERO_VERSION: v0.18.5.5
+  # From https://www.getmonero.org/downloads/hashes.txt (signed by the Monero
+  # release keys). Update together with MONERO_VERSION.
+  MONERO_SHA256: 143522112e46ff2a878e96986302da732fa51a34411e4a3a75e75c3775f82978
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install monero-wallet-rpc
+        run: |
+          curl -fsSL -o monero.tar.bz2 "https://downloads.getmonero.org/cli/monero-linux-x64-${MONERO_VERSION}.tar.bz2"
+          echo "${MONERO_SHA256}  monero.tar.bz2" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/monero"
+          tar -xjf monero.tar.bz2 -C "$RUNNER_TEMP/monero" --strip-components=1
+          echo "$RUNNER_TEMP/monero" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: go build -o xns ./cmd/xns
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Restore indexer state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: mns-state-${{ vars.MNS_NETWORK || 'mainnet' }}-${{ github.run_id }}
+          restore-keys: mns-state-${{ vars.MNS_NETWORK || 'mainnet' }}-
+
+      - name: Scan Monero and build the site
+        env:
+          NODE: ${{ vars.MNS_NODE || 'http://node.sethforprivacy.com:18089' }}
+          NETWORK: ${{ vars.MNS_NETWORK || 'mainnet' }}
+          PEERS: ${{ vars.MNS_PEERS }}
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          mkdir -p state
+          ./xns indexer "--$NETWORK" --node "$NODE" --listen 127.0.0.1:8080 --data-dir state > indexer.log 2>&1 &
+          pid=$!
+          ready=
+          for i in $(seq 1 270); do
+            if curl -fs 127.0.0.1:8080/status | grep -q '"ready": true'; then ready=1; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 10
+          done
+          if [ -z "$ready" ]; then
+            echo "indexer did not become ready"; cat indexer.log; kill "$pid" 2>/dev/null || true; exit 1
+          fi
+          curl -fs 127.0.0.1:8080/status
+          peers=()
+          for p in $PEERS; do peers+=(--peer "$p"); done
+          go run ./tools/sitegen --indexer http://127.0.0.1:8080 --out site --site-url "$SITE_URL" "${peers[@]}"
+          kill -TERM "$pid"
+          wait "$pid" || true
+          tail -n 20 indexer.log
+
+      - name: Save indexer state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: mns-state-${{ vars.MNS_NETWORK || 'mainnet' }}-${{ github.run_id }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
