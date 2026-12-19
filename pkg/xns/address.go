@@ -11,23 +11,21 @@ import (
 )
 
 func deriveProtocolAddress(prefix uint64) (string, error) {
-	spend, err := ProtocolSpendPublicKey()
-	if err != nil {
-		return "", err
-	}
-	view, err := ProtocolViewPublicKey()
+	k := keysFor(prefix)
+	spend := protocolSpendPublicKey(k.SpendInput)
+	view, err := protocolViewPublicKey(k.ViewSecret)
 	if err != nil {
 		return "", err
 	}
 	return string(p2address.FromRawAddress(uint8(prefix), publicKeyBytes(spend), publicKeyBytes(view)).ToBase58()), nil
 }
 
-func ProtocolSpendPublicKey() ([]byte, error) {
-	return p2crypto.BiasedHashToPoint(new(curve25519.ConstantTimePublicKey), []byte(ProtocolSpendPublicKeyInput)).Bytes(), nil
+func protocolSpendPublicKey(input string) []byte {
+	return p2crypto.BiasedHashToPoint(new(curve25519.ConstantTimePublicKey), []byte(input)).Bytes()
 }
 
-func ProtocolViewPublicKey() ([]byte, error) {
-	raw, err := hex.DecodeString(ProtocolViewSecret)
+func protocolViewPublicKey(secret string) ([]byte, error) {
+	raw, err := hex.DecodeString(secret)
 	if err != nil {
 		return nil, err
 	}

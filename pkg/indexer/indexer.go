@@ -292,7 +292,7 @@ func protocolWallet(cfg Config) (monero.WalletClient, *rpcProcess, error) {
 			"restore_height": xns.ProtocolRestoreHeight(cfg.Stagenet),
 			"filename":       "xns_protocol_view",
 			"address":        xns.ProtocolAddress(cfg.Stagenet),
-			"viewkey":        xns.ProtocolViewSecret,
+			"viewkey":        xns.ProtocolViewSecret(cfg.Stagenet),
 			"password":       "",
 			"language":       "English",
 		}, nil); err != nil {

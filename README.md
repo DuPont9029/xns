@@ -20,13 +20,23 @@ the price is accepted, and the whole amount is burned:
 | 6-8 bytes   | 0.1 XMR  |
 | 9+ bytes    | 0.02 XMR |
 
-The protocol wallet is derived from `"MNS"` instead of `"XNS"`, so the MNS
-registry is separate from XNS: claims made on one never appear in the other,
-and payments to the XNS address are not seen by an MNS indexer. The MNS
-protocol addresses are:
+The MNS protocol wallets are separate from XNS: claims made on one never
+appear in the other, and payments to the XNS address are not seen by an MNS
+indexer. The addresses are:
 
-- mainnet: `49U1Cjvab1f4YA4fNh4CEP63b5i31tjYoiS7fRcSUKeWa1x1KWufPp6b4W3FbyKCFMWN9rT5EUjzTaNBgS6NCeNj544dRrk`
-- stagenet: `59g3HaqYEcm4YA4fNh4CEP63b5i31tjYoiS7fRcSUKeWa1x1KWufPp6b4W3FbyKCFMWN9rT5EUjzTaNBgS6NCeNj52yhCNe`
+- mainnet: `4AMNSx4H2N74MiW3qtdqsfComppBa722rQnsVrd5A5h2JsTpQxY4Qs44tf4cZJTcTS4muCfBScf6vcueyscAiA1B2agqMNS`
+- stagenet: `56MNSsTNXariHr1wPx9GWWTL4sEUkPb83ix4qw7gaDncg2D7ogVzsERLn52rdkhpoL4GW2MNpmUwWG8wGYwMWb5HG4uUMNS`
+
+Nobody can spend from them. Each spend key is Monero's `hash_to_ec` of a
+public string (`MNS-30720` on mainnet, `MNS-137235` on stagenet), so no one
+knows its private key and every payment is burned. The view keys are public
+so anyone can scan the wallets; they are in `pkg/xns/network.go`.
+
+The addresses read `MNS` at both ends. `tools/vanity` found them: the spend
+string is the first `MNS-<n>` that puts `MNS` after the first two characters
+(the first two are fixed by the network), and the view key is a random key
+that makes the address end in `MNS`. `go test ./pkg/xns` checks that no
+smaller counter works.
 
 `xns claim` sends to them automatically; derive them yourself rather than
 trusting copied strings.
